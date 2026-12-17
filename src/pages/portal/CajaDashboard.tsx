@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { getLocalPeruDateString, calculateDaysRemaining, addDaysToLocalPeruDate } from '../../lib/dateUtils';
+import { getLocalPeruDateString, calculateDaysRemaining, addDaysToLocalPeruDate, addMonthsToPeruDate } from '../../lib/dateUtils';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Receipt,
@@ -79,6 +79,7 @@ import {
   obtenerProductosInventario,
   registrarVentaPOS,
   registerGymMember,
+  renovarMembresiaSocio,
   payMemberBalance,
   updateMemberProfile,
   asignarDniYActivarCuenta,
@@ -89,7 +90,7 @@ import {
   obtenerHistorialVentasLocal,
   AuditoriaVentaItem,
 } from '../../lib/supabaseDb';
-import { supabase, isSupabaseConfigured } from '../../lib/supabase';
+import { isSupabaseConfigured } from '../../lib/supabase';
 import MemberProfileModal from '../../components/portal/MemberProfileModal';
 
 const DEFAULT_PLANS_CATALOG = getStoredCatalogPlans();
@@ -1029,14 +1030,18 @@ export default function CajaDashboard() {
     const paid = isAdvancePayment ? Math.min(advanceAmount, price) : price;
     const balance = isAdvancePayment ? Math.max(0, price - paid) : 0;
 
-    let durationDays = 30;
-    if (selectedPlan.name.includes('2 Mes')) durationDays = 60;
-    else if (selectedPlan.name.includes('3 Mes') || selectedPlan.name.includes('Trimestral')) durationDays = 90;
-    else if (selectedPlan.name.includes('4 Mes')) durationDays = 120;
-    else if (selectedPlan.name.includes('6 Mes')) durationDays = 180;
-    else if (selectedPlan.name.includes('8 Mes')) durationDays = 240;
-    else if (selectedPlan.name.includes('1 Año')) durationDays = 365;
-    else if (selectedPlan.name.includes('Diario')) durationDays = 1;
+    const catalog = getStoredCatalogPlans();
+    const matchedCatalogPlan = catalog.find((p) => p.name === selectedPlan.name);
+    let planMonths = matchedCatalogPlan?.months ?? 1;
+    if (matchedCatalogPlan?.months === undefined) {
+      if (selectedPlan.name.includes('2 Mes')) planMonths = 2;
+      else if (selectedPlan.name.includes('3 Mes') || selectedPlan.name.includes('Trimestral')) planMonths = 3;
+      else if (selectedPlan.name.includes('4 Mes')) planMonths = 4;
+      else if (selectedPlan.name.includes('6 Mes')) planMonths = 6;
+      else if (selectedPlan.name.includes('8 Mes')) planMonths = 8;
+      else if (selectedPlan.name.includes('1 Año') || selectedPlan.name.includes('Anual')) planMonths = 12;
+      else if (selectedPlan.name.includes('Diario')) planMonths = 0;
+    }
 
     const isEscolar = selectedPlan.name.toLowerCase().includes('escolar');
     const isUniv = selectedPlan.name.toLowerCase().includes('universit');
@@ -1049,9 +1054,15 @@ export default function CajaDashboard() {
       members.find((m) => m.dni && m.dni.trim() === cleanDni) ||
       getStoredMembers().find((m) => m.dni && m.dni.trim() === cleanDni);
 
-    // Calcular fecha de inicio y vencimiento desde el día actual (Perú)
+    // Calcular fecha de inicio (continuidad si sigue vigente, hoy si venció) y vencimiento en meses
     const todayPeru = getLocalPeruDateString();
-    const expDateISO = addDaysToLocalPeruDate(durationDays, todayPeru);
+    const existingExp = existingMember?.expiresAt ? normalizeDateToISO(existingMember.expiresAt) : '';
+    const fechaInicioPeru =
+      existingMember && existingExp && existingExp >= todayPeru
+        ? addDaysToLocalPeruDate(1, existingExp)
+        : todayPeru;
+    const expDateISO = addMonthsToPeruDate(fechaInicioPeru, planMonths);
+    const durationDays = Math.max(1, calculateDaysRemaining(expDateISO, todayPeru));
 
     const dueDate = new Date();
     dueDate.setDate(dueDate.getDate() + dueDateDays);
@@ -1065,48 +1076,43 @@ export default function CajaDashboard() {
     let memberToSave: GymMember;
 
     if (existingMember) {
-      // MODO RENOVACIÓN DE SOCIO EXISTENTE (EVITA DUPLICAR DNI)
-      memberToSave = {
+      // MODO RENOVACIÓN DE SOCIO EXISTENTE (VÍA ÚNICA ATÓMICA: renovarMembresiaSocio)
+      const receiptCode = `B001-000${nextNumber}`;
+      await renovarMembresiaSocio({
+        socioId: existingMember.id,
+        plan: selectedPlan.name,
+        precioPlan: price,
+        tipoPago: isAdvancePayment ? 'advance' : 'full',
+        adelantoPagado: paid,
+        saldoPendiente: balance,
+        fechaInicio: fechaInicioPeru,
+        fechaFin: expDateISO,
+        mesesDuracion: planMonths,
+        fechaLimitePago: isAdvancePayment ? dueDateFormatted : undefined,
+        metodoPago: paymentMethod,
+        numeroBoleta: receiptCode,
+        turno: clientShift,
+        coachAsignado: COACHES_BY_SHIFT[clientShift],
+        operador: 'Caja',
+      });
+
+      const refreshedList = getStoredMembers();
+      setMembers(refreshedList);
+      memberToSave = refreshedList.find((m) => m.id === existingMember.id) || {
         ...existingMember,
-        name: clientName.trim() || existingMember.name,
-        dni: cleanDni,
-        phone: clientPhone.trim() || existingMember.phone || '',
-        email: clientEmail.trim() || existingMember.email || `${cleanDni}@cliente.trankilandia.pe`,
         plan: selectedPlan.name,
         planPrice: price,
         paymentType: isAdvancePayment ? 'advance' : 'full',
         advancePaid: paid,
-        balanceDue: balance,
-        paymentDueDate: isAdvancePayment ? dueDateFormatted : undefined,
+        balanceDue: existingMember.balanceDue + balance,
         paymentMethod,
-        receiptNumber: `B001-000${nextNumber}`,
+        receiptNumber: receiptCode,
         membershipStatus: 'active',
         expiresAt: expDateISO,
+        registeredAt: fechaInicioPeru,
         coachName: COACHES_BY_SHIFT[clientShift],
         shift: clientShift,
-        registeredAt: todayPeru,
-        documentStatus: docStatus || existingMember.documentStatus,
-        documentType: (isEscolar ? 'dni_escolar' : isUniv ? 'carnet_estudiante' : null) || existingMember.documentType,
-        documentNotes: docVerifiedInPerson ? 'Verificado físicamente en mostrador de recepción' : existingMember.documentNotes,
       };
-
-      const updated = members.map((m) => (m.id === existingMember.id ? memberToSave : m));
-      setMembers(updated);
-      saveStoredMembers(updated);
-
-      await updateMemberProfile(existingMember.id, memberToSave);
-
-      if (paid > 0 && isSupabaseConfigured()) {
-        try {
-          await supabase.from('ingresos').insert({
-            key_socio: existingMember.id,
-            monto: paid,
-            metodo_pago: paymentMethod,
-            tipo: isAdvancePayment ? 'Renovación con Adelanto' : 'Renovación de Membresía',
-            observacion: `Renovación boleta ${memberToSave.receiptNumber} (${memberToSave.plan})`,
-          });
-        } catch {}
-      }
     } else {
       // MODO NUEVA INSCRIPCIÓN
       const assignedId =
@@ -1137,11 +1143,8 @@ export default function CajaDashboard() {
         documentNotes: docVerifiedInPerson ? 'Verificado físicamente en mostrador de recepción' : undefined,
       };
 
-      const updated = [memberToSave, ...members];
-      setMembers(updated);
-      saveStoredMembers(updated);
-
       await registerGymMember(memberToSave);
+      setMembers(getStoredMembers());
     }
 
     // Actualizar índice en memoria de recepción
@@ -4018,6 +4021,13 @@ export default function CajaDashboard() {
             setProfileModalMember(null);
             setLiquidatingMember(m);
             setCustomAbonoAmount(m.balanceDue);
+          }}
+          onOpenRenewalModal={(m) => {
+            setProfileModalMember(null);
+            setClientDni(m.dni || '');
+            setClientName(m.name || '');
+            setClientPhone(m.phone || '');
+            setActiveTab('inscripcion');
           }}
         />
       )}

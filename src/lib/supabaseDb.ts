@@ -3,6 +3,8 @@ import { extraerDniPeru } from './dniParser';
 import {
   getLocalPeruDateString,
   calculateDaysRemaining,
+  addDaysToLocalPeruDate,
+  addMonthsToPeruDate,
   peruDayStartUTC,
   peruDayEndUTC,
 } from './dateUtils';
@@ -1402,29 +1404,15 @@ export async function vincularDniCliente(
           email: userEmail,
         };
 
-        await supabase.from('socios').upsert(
-          {
-            id: localMatch.id,
-            nombre: realName,
+        await supabase
+          .from('socios')
+          .update({
             dni: cleanDni,
             email: userEmail,
             user_id: userId,
-            plan: realPlan,
-            precio_plan: localMatch.planPrice || 80,
-            tipo_pago: localMatch.paymentType || 'full',
-            adelanto_pagado: localMatch.advancePaid || 0,
-            saldo_pendiente: localMatch.balanceDue || 0,
-            fecha_inicio: normalizeDateToISO(localMatch.registeredAt),
-            fecha_fin: normalizeDateToISO(localMatch.expiresAt),
-            metodo_pago: localMatch.paymentMethod || 'efectivo',
-            numero_boleta: localMatch.receiptNumber || `REG-${cleanDni.slice(-4)}`,
-            turno: localMatch.shift || 'manana',
-            coach_asignado: localMatch.coachName || 'Coach Marcos Rivas',
-            observaciones: localMatch.observations || null,
             updated_at: new Date().toISOString(),
-          },
-          { onConflict: 'id' }
-        );
+          })
+          .eq('id', localMatch.id);
 
         const current = getStoredMembers();
         const updated = current.map((m) =>
@@ -1848,17 +1836,17 @@ export async function registerGymMember(member: GymMember): Promise<void> {
     ? (extraerDniPeru(member.dni) || member.dni.trim().replace(/\D/g, '').slice(0, 8))
     : '';
 
-  // 1. Verificar si ya existía por DNI para renovación o actualización del mismo socio
-  let targetId = member.id;
-  const existingByDni = cleanDni ? current.find((m) => m.dni && m.dni.trim() === cleanDni) : null;
-  if (existingByDni) {
-    targetId = existingByDni.id;
-  } else {
-    // Si el ID propuesto ya pertenece a OTRO socio con DNI distinto, generar uno nuevo para evitar colisiones
-    const existingById = current.find((m) => m.id === targetId);
-    if (existingById && existingById.dni && existingById.dni !== cleanDni) {
-      targetId = generateNextMemberId(current);
+  if (cleanDni) {
+    const existingLocal = current.find((m) => m.dni && m.dni.trim() === cleanDni);
+    if (existingLocal) {
+      throw new Error(`El socio con DNI ${cleanDni} ya existe en el padrón. Usa la opción Renovar en lugar de inscribir.`);
     }
+  }
+
+  let targetId = member.id;
+  const existingById = current.find((m) => m.id === targetId);
+  if (existingById && existingById.dni && existingById.dni !== cleanDni) {
+    targetId = generateNextMemberId(current);
   }
 
   const normalizedMember: GymMember = {
@@ -1867,44 +1855,39 @@ export async function registerGymMember(member: GymMember): Promise<void> {
     dni: cleanDni || member.dni,
   };
 
-  const updated = [
-    normalizedMember,
-    ...current.filter(
-      (m) => m.id !== targetId && (!cleanDni || !m.dni || m.dni.trim() !== cleanDni)
-    ),
-  ];
-  saveStoredMembers(updated);
-
   if (isSupabaseConfigured()) {
     try {
-      // 2. Verificar si en Supabase ya existía un socio con este DNI (ej: cuenta digital previa MEM-2747)
-      let finalId = targetId;
-      let matchedUserId: string | null = null;
       if (cleanDni) {
         const { data: dbSocio } = await supabase
           .from('socios')
-          .select('id, user_id')
+          .select('id')
           .eq('dni', cleanDni)
           .maybeSingle();
 
         if (dbSocio?.id) {
-          finalId = dbSocio.id;
-          matchedUserId = dbSocio.user_id;
-        } else {
-          // Verificar si finalId ya existe en Supabase con OTRO DNI
-          const { data: dbConflict } = await supabase
-            .from('socios')
-            .select('id, dni')
-            .eq('id', finalId)
-            .maybeSingle();
-          if (dbConflict && dbConflict.dni && dbConflict.dni !== cleanDni) {
-            finalId = generateNextMemberId(current);
-          }
+          throw new Error(`El socio con DNI ${cleanDni} ya existe en la base de datos. Usa Renovar membresía.`);
         }
       }
 
+      const { data: dbConflict } = await supabase
+        .from('socios')
+        .select('id, dni')
+        .eq('id', targetId)
+        .maybeSingle();
+      if (dbConflict && dbConflict.dni && dbConflict.dni !== cleanDni) {
+        targetId = generateNextMemberId(current);
+        normalizedMember.id = targetId;
+      }
+
+      const todayPeru = getLocalPeruDateString();
+      const fechaInicioISO = normalizeDateToISO(normalizedMember.registeredAt) || todayPeru;
+      const fechaFinISO = normalizeDateToISO(normalizedMember.expiresAt) || todayPeru;
+      const fechaLimiteISO = normalizedMember.paymentDueDate
+        ? normalizeDateToISO(normalizedMember.paymentDueDate)
+        : '';
+
       const dbPayload: any = {
-        id: finalId,
+        id: targetId,
         nombre: normalizedMember.name,
         dni: cleanDni || null,
         email: normalizedMember.email || (cleanDni ? `${cleanDni}@cliente.trankilandia.pe` : null),
@@ -1914,11 +1897,9 @@ export async function registerGymMember(member: GymMember): Promise<void> {
         tipo_pago: normalizedMember.paymentType,
         adelanto_pagado: normalizedMember.advancePaid,
         saldo_pendiente: normalizedMember.balanceDue,
-        fecha_inicio: normalizeDateToISO(normalizedMember.registeredAt),
-        fecha_fin: normalizeDateToISO(normalizedMember.expiresAt),
-        fecha_limite_pago: normalizedMember.paymentDueDate
-          ? normalizeDateToISO(normalizedMember.paymentDueDate)
-          : null,
+        fecha_inicio: fechaInicioISO,
+        fecha_fin: fechaFinISO,
+        fecha_limite_pago: fechaLimiteISO || null,
         metodo_pago: normalizedMember.paymentMethod,
         numero_boleta: normalizedMember.receiptNumber,
         turno: normalizedMember.shift || 'manana',
@@ -1929,16 +1910,12 @@ export async function registerGymMember(member: GymMember): Promise<void> {
         updated_at: new Date().toISOString(),
       };
 
-      if (matchedUserId) {
-        dbPayload.user_id = matchedUserId;
-      }
-
-      const { error: upsertErr } = await supabase
+      const { error: insertErr } = await supabase
         .from('socios')
-        .upsert(dbPayload, { onConflict: 'id' });
-      if (upsertErr) {
-        console.error('Error guardando socio en Supabase:', upsertErr);
-        throw new Error(`Error guardando socio en base de datos: ${upsertErr.message}`);
+        .insert(dbPayload);
+      if (insertErr) {
+        console.error('Error guardando socio en Supabase:', insertErr);
+        throw new Error(`Error guardando socio en base de datos: ${insertErr.message}`);
       }
 
       // Sincronizar en public.profiles si el socio tiene DNI (aislado para evitar que RLS afecte la inscripción)
@@ -1964,7 +1941,7 @@ export async function registerGymMember(member: GymMember): Promise<void> {
       if (cleanDni && cleanDni.length === 8) {
         try {
           await asignarDniYActivarCuenta(
-            finalId,
+            targetId,
             cleanDni,
             normalizedMember.email || undefined,
             normalizedMember.phone || undefined
@@ -1977,7 +1954,7 @@ export async function registerGymMember(member: GymMember): Promise<void> {
       // Registrar también en tabla de ingresos si hubo abono efectivo
       if (normalizedMember.advancePaid > 0) {
         const { error: ingErr } = await supabase.from('ingresos').insert({
-          key_socio: finalId,
+          key_socio: targetId,
           monto: normalizedMember.advancePaid,
           metodo_pago: normalizedMember.paymentMethod,
           tipo:
@@ -1995,6 +1972,8 @@ export async function registerGymMember(member: GymMember): Promise<void> {
       throw err;
     }
   }
+
+  saveStoredMembers([normalizedMember, ...current]);
 }
 
 export interface RenovarMembresiaParams {
@@ -2006,6 +1985,7 @@ export interface RenovarMembresiaParams {
   saldoPendiente: number;
   fechaInicio: string;
   fechaFin: string;
+  mesesDuracion?: number;
   fechaLimitePago?: string;
   metodoPago?: string;
   numeroBoleta?: string;
@@ -2017,8 +1997,9 @@ export interface RenovarMembresiaParams {
 
 /**
  * Renovar la membresía de un socio existente de forma segura y atómica.
- * Usa la RPC 'renovar_membresia_socio' (SECURITY DEFINER) para evitar bloqueos por triggers de saldo.
- * Si la RPC aún no está activa en Supabase, ejecuta fallback directo a socios e ingresos.
+ * Regla de oro (A2): único camino oficial mediante la RPC 'renovar_membresia_socio' (sin fallback).
+ * Lee deuda y fecha_fin actuales desde Supabase: suma deuda anterior al nuevo saldo y aplica
+ * continuidad (día siguiente al vencimiento actual si sigue vigente, o hoy si ya venció).
  */
 export async function renovarMembresiaSocio(
   params: RenovarMembresiaParams
@@ -2030,9 +2011,18 @@ export async function renovarMembresiaSocio(
   const current = getStoredMembers();
   const existing = current.find((m) => m.id === params.socioId);
   const cleanDni = existing?.dni || '';
+  const todayPeru = getLocalPeruDateString();
 
-  const fechaIni = normalizeDateToISO(params.fechaInicio);
-  const fechaFin = normalizeDateToISO(params.fechaFin);
+  const paid = params.tipoPago === 'full'
+    ? params.precioPlan
+    : Math.min(Math.max(0, params.adelantoPagado), params.precioPlan);
+
+  let deudaAnterior = existing?.balanceDue || 0;
+  let fechaFinActual = existing?.expiresAt ? normalizeDateToISO(existing.expiresAt) : '';
+
+  let fechaIni = normalizeDateToISO(params.fechaInicio) || todayPeru;
+  let fechaFin = normalizeDateToISO(params.fechaFin) || fechaIni;
+
   const boleta = params.numeroBoleta || `B001-${String(Math.floor(Math.random() * 900000 + 100000))}`;
   const coach = params.coachAsignado || existing?.coachName || 'Coach Marcos Rivas';
   const turno = params.turno || existing?.shift || 'manana';
@@ -2042,143 +2032,115 @@ export async function renovarMembresiaSocio(
       : 'efectivo';
   const registrarIngreso = params.registrarIngreso !== false;
 
-  let rpcSuccess = false;
+  let saldoFinal = deudaAnterior + Math.max(0, params.precioPlan - paid);
+  let tipoPagoFinal: 'full' | 'advance' = saldoFinal === 0 ? 'full' : 'advance';
   let rpcData: any = null;
+  let freshRow: any = null;
 
-  // 1. Intentar ejecución atómica mediante RPC SECURITY DEFINER
   if (isSupabaseConfigured()) {
-    try {
-      const { data, error } = await supabase.rpc('renovar_membresia_socio', {
-        p_socio_id: params.socioId,
-        p_plan: params.plan,
-        p_precio_plan: params.precioPlan,
-        p_tipo_pago: params.tipoPago,
-        p_adelanto_pagado: params.adelantoPagado,
-        p_saldo_pendiente: params.saldoPendiente,
-        p_fecha_inicio: fechaIni,
-        p_fecha_fin: fechaFin,
-        p_fecha_limite_pago: params.fechaLimitePago || null,
-        p_metodo_pago: metodoPago,
-        p_numero_boleta: boleta,
-        p_turno: turno,
-        p_coach_asignado: coach,
-        p_registrar_ingreso: registrarIngreso,
-        p_operador: params.operador || 'Recepción',
-      });
+    // 1. Leer deuda y fecha_fin reales desde Supabase (no desde caché local)
+    const { data: dbSocio, error: fetchErr } = await supabase
+      .from('socios')
+      .select('id, saldo_pendiente, fecha_fin')
+      .eq('id', params.socioId)
+      .maybeSingle();
 
-      if (!error && data && (data.success || data === true)) {
-        rpcSuccess = true;
-        rpcData = data;
-      } else if (error) {
-        console.warn('[renovarMembresiaSocio] RPC no disponible o falló, usando fallback:', error.message);
-      }
-    } catch (rpcErr) {
-      console.warn('[renovarMembresiaSocio] Excepción llamando RPC, usando fallback:', rpcErr);
+    if (fetchErr) {
+      throw new Error(`No se pudo consultar el estado actual del socio: ${fetchErr.message}`);
     }
 
-    // 2. Fallback directo si RPC no está migrado aún en Supabase
-    if (!rpcSuccess) {
-      // Verificar si el socio tiene saldo_pendiente previo en Supabase que se esté reduciendo
-      const { data: dbSocio } = await supabase
-        .from('socios')
-        .select('saldo_pendiente')
-        .eq('id', params.socioId)
-        .maybeSingle();
+    deudaAnterior = Number(dbSocio?.saldo_pendiente) || 0;
+    fechaFinActual = dbSocio?.fecha_fin ? normalizeDateToISO(dbSocio.fecha_fin) : '';
 
-      const prevSaldo = Number(dbSocio?.saldo_pendiente) || 0;
-      if (prevSaldo > 0 && params.saldoPendiente < prevSaldo) {
-        const montoALiquidar = prevSaldo - params.saldoPendiente;
-        try {
-          await supabase.rpc('liquidar_saldo_socio', {
-            p_socio_id: params.socioId,
-            p_monto: montoALiquidar,
-            p_metodo_pago: metodoPago,
-            p_operador: params.operador || 'Recepción',
-          });
-        } catch (liqErr) {
-          console.warn('[renovarMembresiaSocio] Advertencia liquidando saldo previo con RPC:', liqErr);
-        }
+    // Decisión 1: deuda anterior se suma al saldo de la nueva renovación
+    saldoFinal = Number((deudaAnterior + Math.max(0, params.precioPlan - paid)).toFixed(2));
+    tipoPagoFinal = saldoFinal === 0 ? 'full' : 'advance';
+
+    // Decisión 2: si sigue vigente, continuidad al día siguiente de fecha_fin actual
+    if (fechaFinActual && fechaFinActual >= todayPeru && fechaIni >= todayPeru) {
+      fechaIni = addDaysToLocalPeruDate(1, fechaFinActual);
+      if (params.mesesDuracion !== undefined) {
+        fechaFin = addMonthsToPeruDate(fechaIni, params.mesesDuracion);
       }
+    } else if (params.mesesDuracion !== undefined) {
+      fechaFin = addMonthsToPeruDate(fechaIni, params.mesesDuracion);
+    }
 
-      const updatePayload: Record<string, any> = {
-        plan: params.plan,
-        precio_plan: params.precioPlan,
-        tipo_pago: params.tipoPago,
-        adelanto_pagado: params.adelantoPagado,
-        fecha_inicio: fechaIni,
-        fecha_fin: fechaFin,
-        fecha_limite_pago: params.fechaLimitePago || null,
-        metodo_pago: metodoPago,
-        numero_boleta: boleta,
-        turno,
-        coach_asignado: coach,
-        estado: 'activo',
-        updated_at: new Date().toISOString(),
-      };
+    // 2. Ejecutar RPC atómica (sin fallback no-atómico)
+    const { data, error } = await supabase.rpc('renovar_membresia_socio', {
+      p_socio_id: params.socioId,
+      p_plan: params.plan,
+      p_precio_plan: params.precioPlan,
+      p_tipo_pago: tipoPagoFinal,
+      p_adelanto_pagado: paid,
+      p_saldo_pendiente: saldoFinal,
+      p_fecha_inicio: fechaIni,
+      p_fecha_fin: fechaFin,
+      p_fecha_limite_pago: params.fechaLimitePago || null,
+      p_metodo_pago: metodoPago,
+      p_numero_boleta: boleta,
+      p_turno: turno,
+      p_coach_asignado: coach,
+      p_registrar_ingreso: registrarIngreso,
+      p_operador: params.operador || 'Recepción',
+    });
 
-      // Si el nuevo saldo es mayor o igual o si no hay conflicto de reducción directa
-      if (params.saldoPendiente >= prevSaldo || prevSaldo === 0) {
-        updatePayload.saldo_pendiente = params.saldoPendiente;
+    if (error || !data || !(data.success || data === true)) {
+      throw new Error(
+        `No se pudo completar la renovación en el servidor: ${error?.message || 'Respuesta inválida de RPC'}`
+      );
+    }
+
+    rpcData = data;
+
+    // 3. Volver a leer el socio desde Supabase para actualizar caché local con datos autoritativos
+    const { data: reloaded } = await supabase
+      .from('socios')
+      .select('id, nombre, dni, email, celular, plan, precio_plan, tipo_pago, adelanto_pagado, saldo_pendiente, fecha_limite_pago, metodo_pago, numero_boleta, turno, coach_asignado, observaciones, edad, sexo, fecha_inicio, fecha_fin')
+      .eq('id', params.socioId)
+      .maybeSingle();
+
+    freshRow = reloaded;
+  } else {
+    // Modo offline / tests sin Supabase
+    if (fechaFinActual && fechaFinActual >= todayPeru && fechaIni >= todayPeru) {
+      fechaIni = addDaysToLocalPeruDate(1, fechaFinActual);
+      if (params.mesesDuracion !== undefined) {
+        fechaFin = addMonthsToPeruDate(fechaIni, params.mesesDuracion);
       }
-
-      const { error: updErr } = await supabase
-        .from('socios')
-        .update(updatePayload)
-        .eq('id', params.socioId);
-
-      if (updErr) {
-        throw new Error(`Error en Supabase al renovar socio: ${updErr.message}`);
-      }
-
-      // Registrar ingreso si se solicitó y monto > 0
-      const montoIngreso = params.tipoPago === 'full' ? params.precioPlan : params.adelantoPagado;
-      if (registrarIngreso && montoIngreso > 0 && prevSaldo === 0) {
-        await supabase.from('ingresos').insert({
-          key_socio: params.socioId,
-          monto: montoIngreso,
-          metodo_pago: metodoPago,
-          tipo: params.tipoPago === 'full' ? 'Renovación de Membresía' : 'Renovación con Adelanto',
-          observacion: `Cobro boleta ${boleta} (${params.plan}) - ${params.operador || 'Recepción'}`,
-        });
-      }
-
-      // Intentar actualizar public.profiles sin bloquear si falla por RLS
-      if (cleanDni) {
-        try {
-          await supabase
-            .from('profiles')
-            .update({
-              full_name: existing?.name,
-              plan: params.plan,
-              membership_status: 'activo',
-              updated_at: new Date().toISOString(),
-            })
-            .eq('dni', cleanDni);
-        } catch {}
-      }
+    } else if (params.mesesDuracion !== undefined) {
+      fechaFin = addMonthsToPeruDate(fechaIni, params.mesesDuracion);
     }
   }
 
-  // 3. Actualizar memoria local en todos los casos
+  const finalPlan = freshRow?.plan ?? params.plan;
+  const finalPrice = freshRow ? Number(freshRow.precio_plan) : params.precioPlan;
+  const finalType = (freshRow?.tipo_pago as 'full' | 'advance') ?? tipoPagoFinal;
+  const finalAdvance = freshRow ? Number(freshRow.adelanto_pagado) : paid;
+  const finalBalance = freshRow ? Number(freshRow.saldo_pendiente) : saldoFinal;
+  const finalStart = freshRow?.fecha_inicio ?? fechaIni;
+  const finalEnd = freshRow?.fecha_fin ?? fechaFin;
+  const finalBoleta = freshRow?.numero_boleta ?? (rpcData?.numero_boleta || boleta);
+
   let foundInLocal = false;
   const updatedMembers = current.map((m) => {
     if (m.id === params.socioId || (cleanDni && m.dni === cleanDni)) {
       foundInLocal = true;
       return {
         ...m,
-        plan: params.plan,
-        planPrice: params.precioPlan,
-        paymentType: params.tipoPago,
-        advancePaid: params.adelantoPagado,
-        balanceDue: params.saldoPendiente,
-        paymentDueDate: params.fechaLimitePago,
-        paymentMethod: metodoPago,
-        receiptNumber: boleta,
+        plan: finalPlan,
+        planPrice: finalPrice,
+        paymentType: finalType,
+        advancePaid: finalAdvance,
+        balanceDue: finalBalance,
+        paymentDueDate: freshRow?.fecha_limite_pago ?? params.fechaLimitePago,
+        paymentMethod: (freshRow?.metodo_pago as any) ?? metodoPago,
+        receiptNumber: finalBoleta,
         membershipStatus: 'active' as const,
-        expiresAt: fechaFin,
-        registeredAt: fechaIni,
-        shift: turno,
-        coachName: coach,
+        expiresAt: finalEnd,
+        registeredAt: finalStart,
+        shift: (freshRow?.turno as any) ?? turno,
+        coachName: freshRow?.coach_asignado ?? coach,
       };
     }
     return m;
@@ -2187,23 +2149,23 @@ export async function renovarMembresiaSocio(
   if (!foundInLocal) {
     updatedMembers.unshift({
       id: params.socioId,
-      name: existing?.name || params.socioId,
-      dni: cleanDni,
-      email: `${cleanDni || params.socioId}@socio.trankilandia.pe`,
-      phone: existing?.phone || '',
-      plan: params.plan,
-      planPrice: params.precioPlan,
-      paymentType: params.tipoPago,
-      advancePaid: params.adelantoPagado,
-      balanceDue: params.saldoPendiente,
-      paymentDueDate: params.fechaLimitePago,
-      paymentMethod: metodoPago,
-      receiptNumber: boleta,
+      name: freshRow?.nombre || existing?.name || params.socioId,
+      dni: freshRow?.dni || cleanDni,
+      email: freshRow?.email || `${cleanDni || params.socioId}@socio.trankilandia.pe`,
+      phone: freshRow?.celular || existing?.phone || '',
+      plan: finalPlan,
+      planPrice: finalPrice,
+      paymentType: finalType,
+      advancePaid: finalAdvance,
+      balanceDue: finalBalance,
+      paymentDueDate: freshRow?.fecha_limite_pago ?? params.fechaLimitePago,
+      paymentMethod: (freshRow?.metodo_pago as any) ?? metodoPago,
+      receiptNumber: finalBoleta,
       membershipStatus: 'active',
-      expiresAt: fechaFin,
-      registeredAt: fechaIni,
-      shift: turno,
-      coachName: coach,
+      expiresAt: finalEnd,
+      registeredAt: finalStart,
+      shift: (freshRow?.turno as any) ?? turno,
+      coachName: freshRow?.coach_asignado ?? coach,
     });
   }
 
@@ -2211,7 +2173,7 @@ export async function renovarMembresiaSocio(
 
   return {
     success: true,
-    message: `¡Membresía renovada con éxito hasta el ${fechaFin}!`,
+    message: `¡Membresía renovada con éxito hasta el ${finalEnd}!`,
     data: rpcData,
   };
 }

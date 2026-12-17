@@ -680,8 +680,13 @@ export default function HubReceptionSimple() {
     const fechaFinActual = socio.fecha_fin || socio.expiresAt || '';
 
     const today = getLocalPeruDateString();
-    const fechaInicioCalculada = today;
-    const modo: 'hoy' | 'continuidad' | 'manual' = 'hoy';
+    let fechaInicioCalculada = today;
+    let modo: 'hoy' | 'continuidad' | 'manual' = 'hoy';
+
+    if (fechaFinActual && fechaFinActual >= today) {
+      fechaInicioCalculada = addDaysToLocalPeruDate(1, fechaFinActual);
+      modo = 'continuidad';
+    }
 
     const catalog = getStoredCatalogPlans();
     const found = catalog.find((p) => p.name === planActual);
@@ -738,36 +743,24 @@ export default function HubReceptionSimple() {
         saldoPendiente: balance,
         fechaInicio: renovFechaInicio,
         fechaFin: renovFechaFin,
+        mesesDuracion: renovMeses,
         metodoPago: renovMetodoPago,
         turno: renovTurno,
         operador: operadorNombre,
         registrarIngreso: !renovYaPagoExterno,
       });
 
-      // Actualizar estado en memoria local de miembros
+      // Leer socio actualizado autoritativamente desde caché sincronizada con BD
       const memberId = socioParaRenovar.id;
       const cleanDni = socioParaRenovar.dni;
-      const updatedMembers = members.map((m) => {
-        if (m.id === memberId || (cleanDni && m.dni === cleanDni)) {
-          return {
-            ...m,
-            plan: renovPlan,
-            planPrice: renovPrecio,
-            paymentType: renovTipoPago,
-            advancePaid: paid,
-            balanceDue: balance,
-            paymentMethod: renovMetodoPago,
-            membershipStatus: 'active' as const,
-            expiresAt: renovFechaFin,
-            shift: renovTurno,
-            registeredAt: renovFechaInicio,
-            ...({ updated_at: new Date().toISOString() } as any),
-          };
-        }
-        return m;
-      });
-      setMembers(updatedMembers);
-      saveStoredMembers(updatedMembers);
+      const refreshedList = getStoredMembers();
+      const savedMember = refreshedList.find((m) => m.id === memberId || (cleanDni && m.dni === cleanDni));
+      setMembers(refreshedList);
+
+      const finalFechaFin = savedMember?.expiresAt || renovFechaFin;
+      const finalBalance = savedMember?.balanceDue ?? balance;
+      const finalAdvance = savedMember?.advancePaid ?? paid;
+      const finalTipoPago = savedMember?.paymentType ?? renovTipoPago;
 
       // Actualizar banner en vivo del escáner si corresponde
       if (
@@ -778,22 +771,22 @@ export default function HubReceptionSimple() {
           ...lastScannedSocio,
           plan: renovPlan,
           precio_plan: renovPrecio,
-          tipo_pago: renovTipoPago,
-          adelanto_pagado: paid,
-          saldo_pendiente: balance,
-          fecha_fin: renovFechaFin,
+          tipo_pago: finalTipoPago,
+          adelanto_pagado: finalAdvance,
+          saldo_pendiente: finalBalance,
+          fecha_fin: finalFechaFin,
           turno: renovTurno,
-          dias_restantes: calculateDaysRemaining(renovFechaFin),
+          dias_restantes: calculateDaysRemaining(finalFechaFin),
           estado_calculado: 'activo',
-          tiene_deuda_activa: balance > 0,
+          tiene_deuda_activa: finalBalance > 0,
         });
         setLastScanStatus('activo');
-        setLastScanMessage(`¡Membresía renovada en vivo! Vigente hasta el ${renovFechaFin}.`);
+        setLastScanMessage(`¡Membresía renovada en vivo! Vigente hasta el ${finalFechaFin}.`);
       }
 
       playAttendanceTone('ok');
       setRenovSuccessToast(
-        `¡Membresía de ${socioParaRenovar.nombre || socioParaRenovar.name} renovada con éxito! Vigencia hasta el ${renovFechaFin}.`
+        `¡Membresía de ${socioParaRenovar.nombre || socioParaRenovar.name} renovada con éxito! Vigencia hasta el ${finalFechaFin}.`
       );
       setSocioParaRenovar(null);
       setTimeout(() => setRenovSuccessToast(null), 4000);
@@ -816,9 +809,12 @@ export default function HubReceptionSimple() {
     const planActual = socio.plan || 'Plan Libre Mensual (Adulto)';
     const precioActual = Number(socio.precio_plan || socio.planPrice) || 80;
     const turno = (socio.turno || socio.shift || 'manana') as 'manana' | 'tarde' | 'noche';
+    const fechaFinActual = socio.fecha_fin || socio.expiresAt || '';
 
-    // En todo caso de renovación, colocar automáticamente el día actual (Perú)
+    // Si aún no vence, inicia al día siguiente de su expiración (continuidad); si ya venció, inicia hoy
     const today = getLocalPeruDateString();
+    const tieneVigencia = Boolean(fechaFinActual && fechaFinActual >= today);
+    const fechaInicioCalculada = tieneVigencia ? addDaysToLocalPeruDate(1, fechaFinActual) : today;
 
     setFormDni(cleanDni);
     setFormNombre(nombre);
@@ -830,8 +826,8 @@ export default function HubReceptionSimple() {
     setFormAdelanto(precioActual);
     setFormIsRenewal(true);
     setFormDniLocked(true); // Bloquear DNI ya que es el identificador oficial de cuenta
-    setTipoInicio('hoy');
-    setFechaInicioManual(today);
+    setTipoInicio(tieneVigencia ? 'personalizado' : 'hoy');
+    setFechaInicioManual(fechaInicioCalculada);
 
     const catalog = getStoredCatalogPlans();
     const found = catalog.find((p) => p.name === planActual);
@@ -972,7 +968,7 @@ export default function HubReceptionSimple() {
       const existing = members.find((m) => m.dni && m.dni.trim() === cleanDni);
       const memberId = existing ? existing.id : generateNextMemberId(members);
 
-      const memberToSave: GymMember = {
+      let memberToSave: GymMember = {
         id: memberId,
         dni: cleanDni,
         name: formNombre.trim(),
@@ -993,9 +989,31 @@ export default function HubReceptionSimple() {
         ...({ updated_at: new Date().toISOString() } as any),
       };
 
-      // 1. Guardar en Supabase
+      // 1. Guardar en Supabase (si ya existe el DNI, usar siempre renovarMembresiaSocio; si es nuevo, registerGymMember)
       try {
-        await registerGymMember(memberToSave);
+        if (existing) {
+          const activeStaff = getActiveStaffSession();
+          await renovarMembresiaSocio({
+            socioId: existing.id,
+            plan: formPlan,
+            precioPlan: formPrecio,
+            tipoPago: formTipoPago === 'full' ? 'full' : 'advance',
+            adelantoPagado: paid,
+            saldoPendiente: balance,
+            fechaInicio: fechaInicioSeleccionada,
+            fechaFin: fechaFinCalculada,
+            mesesDuracion: mesesDuracionPlan,
+            metodoPago: formMetodoPago,
+            numeroBoleta: memberToSave.receiptNumber,
+            turno: formTurno,
+            coachAsignado: memberToSave.coachName,
+            operador: activeStaff?.nombre || 'Recepción',
+          });
+          const refreshed = getStoredMembers().find((m) => m.id === existing.id);
+          if (refreshed) memberToSave = refreshed;
+        } else {
+          await registerGymMember(memberToSave);
+        }
         setSupabaseConnected(true);
       } catch (err: any) {
         console.error('[handleGuardarSocio] Error en base de datos:', err);
@@ -1005,10 +1023,9 @@ export default function HubReceptionSimple() {
         return;
       }
 
-      // 2. Guardar en memoria local
-      const updated = [memberToSave, ...members.filter((m) => m.id !== memberId && (!m.dni || m.dni !== cleanDni))];
+      // 2. Sincronizar estado en memoria React
+      const updated = getStoredMembers();
       setMembers(updated);
-      saveStoredMembers(updated);
 
       setFormCreatedMember(memberToSave);
       const duracionTexto = mesesDuracionPlan === 0 ? 'Pase Diario' : `${mesesDuracionPlan} mes(es)`;
@@ -3156,18 +3173,49 @@ export default function HubReceptionSimple() {
                   </div>
                 </div>
 
-                {/* Resumen de Vigencia Calculada */}
-                <div className="p-3 mt-2 rounded-xl bg-zinc-950 border border-amber-500/30 flex items-center justify-between">
-                  <div>
-                    <span className="text-[10px] text-zinc-400 uppercase font-bold block">Nueva Vigencia</span>
-                    <span className="text-white font-bold">
-                      {renovFechaInicio} al <strong className="text-amber-400">{renovFechaFin}</strong>
-                    </span>
+                {/* Resumen de Vigencia y Deuda Acumulada */}
+                <div className="p-3 mt-2 rounded-xl bg-zinc-950 border border-amber-500/30 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <span className="text-[10px] text-zinc-400 uppercase font-bold block">Nueva Vigencia</span>
+                      <span className="text-white font-bold">
+                        {renovFechaInicio} al <strong className="text-amber-400">{renovFechaFin}</strong>
+                      </span>
+                    </div>
+                    <div className="text-right">
+                      <span className="text-[10px] text-zinc-400 uppercase font-bold block">Duración</span>
+                      <span className="text-emerald-400 font-bold">{renovMeses === 0 ? 'Pase Diario' : `${renovMeses} mes(es)`}</span>
+                    </div>
                   </div>
-                  <div className="text-right">
-                    <span className="text-[10px] text-zinc-400 uppercase font-bold block">Duración</span>
-                    <span className="text-emerald-400 font-bold">{renovMeses === 0 ? 'Pase Diario' : `${renovMeses} mes(es)`}</span>
-                  </div>
+                  {(() => {
+                    const deudaPrev = Number(socioParaRenovar.saldo_pendiente ?? socioParaRenovar.balanceDue) || 0;
+                    const paidNow = renovYaPagoExterno
+                      ? 0
+                      : renovTipoPago === 'full'
+                      ? renovPrecio
+                      : Math.min(renovAdelanto, renovPrecio);
+                    const saldoNuevo = Math.max(0, renovPrecio - paidNow);
+                    const totalDeuda = deudaPrev + saldoNuevo;
+                    if (deudaPrev <= 0 && saldoNuevo <= 0) return null;
+                    return (
+                      <div className="pt-2 border-t border-white/10 text-[11px] font-mono space-y-0.5">
+                        {deudaPrev > 0 && (
+                          <div className="flex justify-between text-amber-300">
+                            <span>Deuda anterior acumulada:</span>
+                            <span className="font-bold">S/. {deudaPrev.toFixed(2)}</span>
+                          </div>
+                        )}
+                        <div className="flex justify-between text-zinc-300">
+                          <span>Saldo de esta renovación:</span>
+                          <span>S/. {saldoNuevo.toFixed(2)}</span>
+                        </div>
+                        <div className="flex justify-between text-white font-black">
+                          <span>Total a deber después de renovar:</span>
+                          <span className="text-amber-400">S/. {totalDeuda.toFixed(2)}</span>
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
 
