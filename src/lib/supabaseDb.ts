@@ -797,23 +797,7 @@ export async function registrarVentaPOS(
     console.warn('[registrarVentaPOS] Error cacheando productos localmente:', storageErr);
   }
 
-  // Descontar inmediatamente el stock en la base de datos Supabase Cloud
-  if (isSupabaseConfigured()) {
-    for (const item of items) {
-      const prod = prods.find((p) => p.id === item.producto_id);
-      if (prod) {
-        const newStock = Math.max(0, prod.stock_actual - item.cantidad);
-        try {
-          await supabase
-            .from('productos')
-            .update({ stock_actual: newStock, updated_at: new Date().toISOString() })
-            .eq('id', item.producto_id);
-        } catch (dbErr) {
-          console.warn('[registrarVentaPOS] Error descontando stock en Supabase:', dbErr);
-        }
-      }
-    }
-  }
+  // En modo offline NO descontar stock en la base de datos: la RPC registrar_venta_pos lo descontará al sincronizar.
 
   // Notificar a toda la aplicación para actualizar inventario en tiempo real
   if (typeof window !== 'undefined') {
@@ -930,7 +914,7 @@ export async function procesarColaVentasOffline(): Promise<number> {
 
     for (const venta of queueWithIds) {
       try {
-        const { error: rpcErr } = await supabase.rpc('registrar_venta_pos', {
+        const { data: rpcData, error: rpcErr } = await supabase.rpc('registrar_venta_pos', {
           p_items: venta.items,
           p_metodo_pago: venta.metodo_pago,
           p_cliente_nombre: venta.cliente_nombre || 'Cliente Mostrador (Sync Offline)',
@@ -938,6 +922,20 @@ export async function procesarColaVentasOffline(): Promise<number> {
         });
 
         if (!rpcErr) {
+          const montoDesc = venta.descuento && Number(venta.descuento.monto) > 0 ? Number(venta.descuento.monto) : 0;
+          if (montoDesc > 0) {
+            try {
+              await supabase.from('ingresos').insert({
+                venta_id: rpcData?.venta_id || null,
+                monto: -montoDesc,
+                metodo_pago: venta.metodo_pago,
+                tipo: 'Descuento POS',
+                observacion: `Ajuste por descuento en Ticket ${rpcData?.numero_ticket || venta.numero_ticket} (${venta.descuento?.motivo || 'Descuento autorizado'}) - Sync automática`,
+              });
+            } catch (descErr) {
+              console.warn('[procesarColaVentasOffline] Error registrando contra-asiento de descuento:', descErr);
+            }
+          }
           sincronizadasExitosas.add(String(venta.id));
         } else {
           // Si la RPC registrar_venta_pos no está disponible o falla por RLS,
