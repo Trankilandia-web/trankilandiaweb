@@ -195,6 +195,8 @@ export const ABOUT_DATA: AboutData = {
   ctaHref: 'https://wa.me/51999787489',
 };
 
+export const WHATSAPP_GROUP_URL = 'https://chat.whatsapp.com/FwexYIq0LsRCjO3r5joMfE?s=sh&p=i&iam=2';
+
 export const GYM_CONTACT: GymContactInfo = {
   address: 'José Olaya N° 640 (Frente al Hotel Internacional) - Sede Emadi, Huamanga',
   phone: '+51999787489',

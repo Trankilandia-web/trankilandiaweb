@@ -54,7 +54,7 @@ import {
   updateMemberProfile,
   subscribeToGymRealtime,
 } from '../../lib/supabaseDb';
-import { GYM_CONTACT } from '../../data/gymData';
+import { GYM_CONTACT, WHATSAPP_GROUP_URL } from '../../data/gymData';
 import { getLocalPeruDateString } from '../../lib/dateUtils';
 import {
   actualizarPasswordSocio,
@@ -1471,6 +1471,16 @@ export default function ClientePortal() {
                       <span>Consultar en Recepción</span>
                     </a>
                   </div>
+
+                  <a
+                    href={WHATSAPP_GROUP_URL}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full py-3 px-4 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold text-xs uppercase tracking-wider transition-colors flex items-center justify-center gap-2"
+                  >
+                    <MessageCircle className="w-4 h-4 text-emerald-400" />
+                    <span>Únete a nuestro grupo de WhatsApp</span>
+                  </a>
                 </div>
 
                 {/* MARCAS PERSONALES (PRs) */}

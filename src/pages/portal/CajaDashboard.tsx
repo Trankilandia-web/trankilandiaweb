@@ -1308,15 +1308,30 @@ export default function CajaDashboard() {
     const nowLima = getLocalPeruDateString();
     const exp = member.expiresAt || '';
     const diffDays = calculateDaysRemaining(exp, nowLima);
+    const fechaFinFormateada = /^\d{4}-\d{2}-\d{2}$/.test(exp)
+      ? `${exp.slice(8, 10)}/${exp.slice(5, 7)}/${exp.slice(0, 4)}`
+      : exp;
+    const esPlanSemanal = (member.plan || '').toLowerCase().includes('semana');
 
-    let estadoMsg = `tu membresía de ${member.plan} vencerá el ${member.expiresAt} (en ${diffDays} días)`;
+    let msg = '';
     if (diffDays < 0) {
-      estadoMsg = `tu membresía de ${member.plan} culminó el ${member.expiresAt} (hace ${Math.abs(diffDays)} días)`;
-    } else if (diffDays === 0) {
-      estadoMsg = `tu membresía de ${member.plan} vence HOY ${member.expiresAt}`;
+      msg =
+        `💪 ¡Hola, estimado(a) ${member.name}!\n\n` +
+        `Te saludamos de TRANKILANDIA GYM. Te recordamos que tu membresía finalizó el ${fechaFinFormateada}.\n\n` +
+        `🔥 ¡No dejes que tu progreso se detenga! Renueva tu membresía y sigue trabajando por esa mejor versión de ti.\n\n` +
+        (esPlanSemanal
+          ? `🎁 *Promo especial por ya ser cliente:* ¡Llévate *3 meses a S/. 180.00*!\n\n`
+          : '') +
+        `📲 Responde a este mensaje para coordinar tu renovación.\n\n` +
+        `💳 Yape o Plin: 999 787 489.\n\n` +
+        `❤️ ¡Te esperamos, Trankilover! Tu progreso es nuestra motivación.`;
+    } else {
+      const estadoMsg =
+        diffDays === 0
+          ? `tu membresía de ${member.plan} vence HOY ${fechaFinFormateada}`
+          : `tu membresía de ${member.plan} vencerá el ${fechaFinFormateada} (en ${diffDays} días)`;
+      msg = `¡Hola ${member.name}! 👋 Te saludamos de Trankilandia Gym 💪🏋️\n\nTe recordamos que ${estadoMsg}.\n\n💳 Puedes renovar fácilmente por Yape o Plin al número oficial: 999 787 489 (Trankilandia Gym) enviando tu comprobante por aquí, o en el mostrador del gimnasio.\n\n¡Te esperamos para seguir entrenando con tu coach ${member.coachName || 'oficial'}! 🔥`;
     }
-
-    const msg = `¡Hola ${member.name}! 👋 Te saludamos de Trankilandia Gym 💪🏋️\n\nTe recordamos que ${estadoMsg}.\n\n💳 Puedes renovar fácilmente por Yape o Plin al número oficial: 999 787 489 (Trankilandia Gym) enviando tu comprobante por aquí, o en el mostrador del gimnasio.\n\n¡Te esperamos para seguir entrenando con tu coach ${member.coachName || 'oficial'}! 🔥`;
 
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(msg)}`, '_blank');
   };

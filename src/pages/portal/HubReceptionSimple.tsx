@@ -595,14 +595,27 @@ export default function HubReceptionSimple() {
     const today = getLocalPeruDateString();
     const exp = socio.expiresAt || today;
     const diffDays = calculateDaysRemaining(exp, today);
+    const fechaFinFormateada = /^\d{4}-\d{2}-\d{2}$/.test(exp)
+      ? `${exp.slice(8, 10)}/${exp.slice(5, 7)}/${exp.slice(0, 4)}`
+      : exp;
+    const esPlanSemanal = (socio.plan || '').toLowerCase().includes('semana');
 
     let mensaje = '';
     if (diffDays < 0) {
-      mensaje = `Estimado(a) ${socio.name}, le saludamos de Trankilandia Gym. Le informamos cordialmente que su membresía de ${socio.plan} finalizó el ${socio.expiresAt}. Si desea renovar su inscripción, puede responder a este mensaje para coordinar su pago vía Yape o Plin al 999 787 489 o acercarse a nuestra sede en Huamanga. Atentamente, Administración Trankilandia Gym.`;
+      mensaje =
+        `💪 ¡Hola, estimado(a) ${socio.name}!\n\n` +
+        `Te saludamos de TRANKILANDIA GYM. Te recordamos que tu membresía finalizó el ${fechaFinFormateada}.\n\n` +
+        `🔥 ¡No dejes que tu progreso se detenga! Renueva tu membresía y sigue trabajando por esa mejor versión de ti.\n\n` +
+        (esPlanSemanal
+          ? `🎁 *Promo especial por ya ser cliente:* ¡Llévate *3 meses a S/. 180.00*!\n\n`
+          : '') +
+        `📲 Responde a este mensaje para coordinar tu renovación.\n\n` +
+        `💳 Yape o Plin: 999 787 489.\n\n` +
+        `❤️ ¡Te esperamos, Trankilover! Tu progreso es nuestra motivación.`;
     } else if (socio.balanceDue > 0) {
       mensaje = `Estimado(a) ${socio.name}, le saludamos cordialmente de Trankilandia Gym. Le recordamos que mantiene un saldo pendiente de S/. ${socio.balanceDue}.00 correspondiente a su membresía. Puede cancelarlo en recepción o mediante Yape o Plin al 999 787 489. Muchas gracias por su atención.`;
     } else {
-      mensaje = `Estimado(a) ${socio.name}, le saludamos de Trankilandia Gym. Le recordamos que su membresía finaliza en ${diffDays} días (${socio.expiresAt}). Puede consultar sus asistencias y portal en https://trankilandiagym.qatuweb.com ingresando con su DNI como usuario y contraseña. Atentamente, Trankilandia Gym.`;
+      mensaje = `Estimado(a) ${socio.name}, le saludamos de Trankilandia Gym. Le recordamos que su membresía finaliza en ${diffDays} días (${fechaFinFormateada}). Puede consultar sus asistencias y portal en https://trankilandiagym.qatuweb.com ingresando con su DNI como usuario y contraseña. Atentamente, Trankilandia Gym.`;
     }
 
     window.open(`https://wa.me/${cleanPhone}?text=${encodeURIComponent(mensaje)}`, '_blank');
