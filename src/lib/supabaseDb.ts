@@ -51,6 +51,7 @@ export interface SocioRecepcion {
   adelanto_pagado: number;
   saldo_pendiente: number;
   fecha_limite_pago?: string | null;
+  fecha_inicio?: string | null;
   fecha_fin: string;
   turno: 'manana' | 'tarde' | 'noche';
   coach_asignado: string;
@@ -150,7 +151,7 @@ export async function fetchSociosParaRecepcion(): Promise<SocioRecepcion[]> {
     try {
       const { data, error } = await supabase
         .from('v_socios_estado')
-        .select('id, dni, nombre, plan, precio_plan, tipo_pago, adelanto_pagado, saldo_pendiente, fecha_limite_pago, fecha_fin, turno, coach_asignado, dias_restantes, estado_calculado, tiene_deuda_activa, numero_boleta, email, celular')
+        .select('id, dni, nombre, plan, precio_plan, tipo_pago, adelanto_pagado, saldo_pendiente, fecha_limite_pago, fecha_inicio, fecha_fin, turno, coach_asignado, dias_restantes, estado_calculado, tiene_deuda_activa, numero_boleta, email, celular')
         .order('nombre', { ascending: true });
 
       if (!error && data && data.length > 0) {
@@ -164,6 +165,7 @@ export async function fetchSociosParaRecepcion(): Promise<SocioRecepcion[]> {
           adelanto_pagado: Number(d.adelanto_pagado) || 0,
           saldo_pendiente: Number(d.saldo_pendiente) || 0,
           fecha_limite_pago: d.fecha_limite_pago || null,
+          fecha_inicio: d.fecha_inicio || null,
           fecha_fin: d.fecha_fin || '',
           turno: (d.turno as 'manana' | 'tarde' | 'noche') || 'manana',
           coach_asignado: d.coach_asignado || 'Coach Marcos Rivas',
@@ -333,6 +335,52 @@ export async function cargarAsistenciasActivas90Min(): Promise<AsistenciaActiva[
   }
 
   return [];
+}
+
+/**
+ * Consulta liviana en tiempo real de un único socio por DNI en `v_socios_estado`.
+ * Evita falsos "vencido" o "con deuda" cuando otro equipo actualizó al socio recientemente.
+ */
+export async function fetchSocioEstadoPorDni(dni: string): Promise<SocioRecepcion | null> {
+  const cleanDni = dni ? dni.replace(/\D/g, '').slice(0, 8) : '';
+  if (!cleanDni || cleanDni.length !== 8 || !isSupabaseConfigured()) {
+    return null;
+  }
+
+  try {
+    const { data, error } = await supabase
+      .from('v_socios_estado')
+      .select('id, dni, nombre, plan, precio_plan, tipo_pago, adelanto_pagado, saldo_pendiente, fecha_limite_pago, fecha_inicio, fecha_fin, turno, coach_asignado, dias_restantes, estado_calculado, tiene_deuda_activa, numero_boleta, observaciones, email, celular')
+      .eq('dni', cleanDni)
+      .maybeSingle();
+
+    if (error || !data) return null;
+
+    return {
+      id: data.id,
+      dni: data.dni,
+      nombre: data.nombre,
+      plan: data.plan || 'Musculación Libre',
+      precio_plan: Number(data.precio_plan) || 80,
+      tipo_pago: data.tipo_pago || 'full',
+      adelanto_pagado: Number(data.adelanto_pagado) || 0,
+      saldo_pendiente: Number(data.saldo_pendiente) || 0,
+      fecha_limite_pago: data.fecha_limite_pago || null,
+      fecha_inicio: data.fecha_inicio || null,
+      fecha_fin: data.fecha_fin || '',
+      turno: (data.turno as 'manana' | 'tarde' | 'noche') || 'manana',
+      coach_asignado: data.coach_asignado || 'Coach Marcos Rivas',
+      dias_restantes: Number(data.dias_restantes) || 0,
+      estado_calculado: (data.estado_calculado as 'activo' | 'por_vencer' | 'vencido') || 'activo',
+      tiene_deuda_activa: Boolean(data.tiene_deuda_activa),
+      numero_boleta: data.numero_boleta || 'B001-000000',
+      observaciones: data.observaciones || null,
+      email: data.email || null,
+      celular: data.celular || null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -2190,20 +2238,34 @@ export async function payMemberBalance(
 ): Promise<GymMember[]> {
   const current = getStoredMembers();
   const target = current.find((m) => m.id === memberId);
-  if (!target) return current;
 
-  const debtToPay =
-    customAmount !== undefined && customAmount > 0
-      ? Math.min(target.balanceDue, customAmount)
-      : target.balanceDue;
-
-  if (debtToPay <= 0) {
-    return current;
-  }
-
-  // 1. Si Supabase está configurado, invocar la RPC atómica del servidor
+  // 1. Si Supabase está configurado, leer saldo_pendiente real de la base (no de la caché local)
   if (isSupabaseConfigured()) {
     try {
+      const { data: dbSocio, error: fetchErr } = await supabase
+        .from('socios')
+        .select('saldo_pendiente, adelanto_pagado')
+        .eq('id', memberId)
+        .maybeSingle();
+
+      if (fetchErr) {
+        throw new Error(`No se pudo consultar el saldo actual del socio: ${fetchErr.message}`);
+      }
+
+      const realDebt = Number(dbSocio?.saldo_pendiente) || 0;
+      if (realDebt <= 0) {
+        const synced = current.map((m) =>
+          m.id === memberId ? { ...m, balanceDue: 0, paymentType: 'full' as const, paymentDueDate: undefined } : m
+        );
+        saveStoredMembers(synced);
+        return synced;
+      }
+
+      const debtToPay =
+        customAmount !== undefined && customAmount > 0
+          ? Math.min(realDebt, customAmount)
+          : realDebt;
+
       const { data, error } = await supabase.rpc('liquidar_saldo_socio', {
         p_socio_id: memberId,
         p_monto: debtToPay,
@@ -2218,7 +2280,7 @@ export async function payMemberBalance(
 
       if (data && data.success) {
         const remainingDebt = Number(data.saldo_restante) || 0;
-        const totalAdvance = Number(data.adelanto_acumulado) || (target.advancePaid + debtToPay);
+        const totalAdvance = Number(data.adelanto_acumulado) || ((Number(dbSocio?.adelanto_pagado) || 0) + debtToPay);
         const officialReceipt = data.numero_boleta || `B001-000${Date.now().toString().slice(-4)}`;
         const isFull = remainingDebt === 0;
 
@@ -2249,6 +2311,13 @@ export async function payMemberBalance(
   }
 
   // 2. Fallback local offline (cuando Supabase no está configurado)
+  if (!target) return current;
+  const debtToPay =
+    customAmount !== undefined && customAmount > 0
+      ? Math.min(target.balanceDue, customAmount)
+      : target.balanceDue;
+  if (debtToPay <= 0) return current;
+
   const remainingDebt = Math.max(0, target.balanceDue - debtToPay);
   const isFull = remainingDebt === 0;
   const memberReceipt = `B001-000${Date.now().toString().slice(-4)} (${isFull ? 'Liquidación Total' : 'Abono Parcial'})`;

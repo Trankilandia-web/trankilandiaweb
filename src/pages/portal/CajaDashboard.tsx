@@ -72,6 +72,7 @@ import {
   ItemVentaPOS,
   ResultadoVentaPOS,
   fetchSociosParaRecepcion,
+  fetchSocioEstadoPorDni,
   cargarAsistenciasActivas90Min,
   registrarAsistencia,
   procesarColaAsistenciasOffline,
@@ -625,6 +626,28 @@ export default function CajaDashboard() {
         });
         setShowOmniToast(true);
         return;
+      }
+
+      // Consultar estado fresco en Supabase si aparece vencido o con deuda antes de bloquear/avisar
+      if (
+        (socio.estado_calculado === 'vencido' || socio.dias_restantes < 0 || socio.saldo_pendiente > 0 || socio.precio_plan === 0) &&
+        cleanDni.length === 8 &&
+        isSupabaseConfigured()
+      ) {
+        const freshSocio = await fetchSocioEstadoPorDni(cleanDni);
+        if (freshSocio) {
+          socio = freshSocio;
+          setSociosMap((prev) => new Map(prev).set(freshSocio.dni, freshSocio));
+          setListaSociosRecepcion((prev) => {
+            const idx = prev.findIndex((p) => p.id === freshSocio.id || p.dni === freshSocio.dni);
+            if (idx >= 0) {
+              const copy = [...prev];
+              copy[idx] = freshSocio;
+              return copy;
+            }
+            return [freshSocio, ...prev];
+          });
+        }
       }
 
       // Rellenar automáticamente datos en POS por comodidad

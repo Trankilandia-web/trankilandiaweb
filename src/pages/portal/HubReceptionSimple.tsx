@@ -283,7 +283,7 @@ export default function HubReceptionSimple() {
           expiresAt: s.fecha_fin,
           coachName: s.coach_asignado,
           shift: s.turno,
-          registeredAt: previousLocalMap.get(s.id)?.registeredAt || getLocalPeruDateString(),
+          registeredAt: s.fecha_inicio || previousLocalMap.get(s.id)?.registeredAt || getLocalPeruDateString(),
         }));
         setMembers(mappedMembers);
         saveStoredMembers(mappedMembers);
@@ -305,6 +305,14 @@ export default function HubReceptionSimple() {
   useEffect(() => {
     cargarDatos();
 
+    let sociosSyncTimer: ReturnType<typeof setTimeout> | null = null;
+    const scheduleSociosRefresh = () => {
+      if (sociosSyncTimer) clearTimeout(sociosSyncTimer);
+      sociosSyncTimer = setTimeout(() => {
+        cargarDatos();
+      }, 2500);
+    };
+
     // Suscripción Realtime con desuscripción estricta en unmount para evitar memory leaks
     const unsubscribe = subscribeToGymRealtime({
       onAsistenciasChange: (payload) => {
@@ -317,7 +325,19 @@ export default function HubReceptionSimple() {
           }
         }
       },
+      onSociosChange: () => {
+        scheduleSociosRefresh();
+      },
     });
+
+    const intervalId = setInterval(() => {
+      cargarDatos();
+    }, 5 * 60 * 1000);
+
+    const handleFocus = () => {
+      scheduleSociosRefresh();
+    };
+    window.addEventListener('focus', handleFocus);
 
     const handleProductsUpdated = async () => {
       try {
@@ -328,7 +348,10 @@ export default function HubReceptionSimple() {
     window.addEventListener('gym-products-updated', handleProductsUpdated);
 
     return () => {
+      if (sociosSyncTimer) clearTimeout(sociosSyncTimer);
+      clearInterval(intervalId);
       unsubscribe();
+      window.removeEventListener('focus', handleFocus);
       window.removeEventListener('gym-products-updated', handleProductsUpdated);
     };
   }, []);

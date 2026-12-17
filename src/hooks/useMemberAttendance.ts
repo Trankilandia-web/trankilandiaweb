@@ -1,6 +1,12 @@
 import { useState, useRef, useCallback } from 'react';
 import { GymMember } from '../data/gymStore';
-import { SocioRecepcion, AsistenciaActiva, registrarAsistencia, deduplicarAsistenciasActivas } from '../lib/supabaseDb';
+import {
+  SocioRecepcion,
+  AsistenciaActiva,
+  registrarAsistencia,
+  deduplicarAsistenciasActivas,
+  fetchSocioEstadoPorDni,
+} from '../lib/supabaseDb';
 import { extraerDniPeru } from '../lib/dniParser';
 import { getLocalPeruDateString, calculateDaysRemaining } from '../lib/dateUtils';
 import { playGymAlert } from '../lib/audioVoiceAlerts';
@@ -111,27 +117,54 @@ export function useMemberAttendance({
   const procesarSocioDirecto = useCallback(
     async (socio: GymMember) => {
       const today = getLocalPeruDateString();
-      const exp = socio.expiresAt || today;
-      const diffDays = calculateDaysRemaining(exp, today);
-      const hasDebt = socio.balanceDue > 0;
+      let effectiveSocio = socio;
+      let exp = effectiveSocio.expiresAt || today;
+      let diffDays = calculateDaysRemaining(exp, today);
+      let hasDebt = effectiveSocio.balanceDue > 0;
+      const cleanDni = effectiveSocio.dni ? effectiveSocio.dni.replace(/\D/g, '').slice(0, 8) : '';
+
+      // Antes de bloquear o avisar por vencido/deuda, consultar estado fresco en v_socios_estado
+      if ((diffDays < 0 || hasDebt) && cleanDni.length === 8 && typeof fetchSocioEstadoPorDni === 'function') {
+        const fresh = await fetchSocioEstadoPorDni(cleanDni);
+        if (fresh) {
+          exp = fresh.fecha_fin || exp;
+          diffDays = Number.isFinite(fresh.dias_restantes) ? fresh.dias_restantes : calculateDaysRemaining(exp, today);
+          hasDebt = fresh.saldo_pendiente > 0;
+          effectiveSocio = {
+            ...effectiveSocio,
+            name: fresh.nombre || effectiveSocio.name,
+            plan: fresh.plan || effectiveSocio.plan,
+            planPrice: fresh.precio_plan,
+            paymentType: fresh.tipo_pago,
+            advancePaid: fresh.adelanto_pagado,
+            balanceDue: fresh.saldo_pendiente,
+            paymentDueDate: fresh.fecha_limite_pago || undefined,
+            expiresAt: exp,
+            shift: fresh.turno,
+            coachName: fresh.coach_asignado,
+            receiptNumber: fresh.numero_boleta,
+            membershipStatus: fresh.estado_calculado === 'vencido' ? 'inactive' : 'active',
+          };
+        }
+      }
 
       const socioRecepcion: SocioRecepcion = {
-        id: socio.id,
-        dni: socio.dni || '',
-        nombre: socio.name,
-        plan: socio.plan,
-        precio_plan: socio.planPrice,
-        tipo_pago: socio.paymentType,
-        adelanto_pagado: socio.advancePaid,
-        saldo_pendiente: socio.balanceDue,
-        fecha_limite_pago: socio.paymentDueDate || null,
-        fecha_fin: socio.expiresAt,
-        turno: socio.shift || 'manana',
-        coach_asignado: socio.coachName || 'Coach Marcos Rivas',
+        id: effectiveSocio.id,
+        dni: effectiveSocio.dni || '',
+        nombre: effectiveSocio.name,
+        plan: effectiveSocio.plan,
+        precio_plan: effectiveSocio.planPrice,
+        tipo_pago: effectiveSocio.paymentType,
+        adelanto_pagado: effectiveSocio.advancePaid,
+        saldo_pendiente: effectiveSocio.balanceDue,
+        fecha_limite_pago: effectiveSocio.paymentDueDate || null,
+        fecha_fin: effectiveSocio.expiresAt,
+        turno: effectiveSocio.shift || 'manana',
+        coach_asignado: effectiveSocio.coachName || 'Coach Marcos Rivas',
         dias_restantes: diffDays,
         estado_calculado: diffDays < 0 ? 'vencido' : diffDays <= 7 ? 'por_vencer' : 'activo',
         tiene_deuda_activa: hasDebt,
-        numero_boleta: socio.receiptNumber,
+        numero_boleta: effectiveSocio.receiptNumber,
       };
 
       setLastScannedSocio(socioRecepcion);
@@ -140,13 +173,12 @@ export function useMemberAttendance({
       // Regla de negocio: Bloqueo estricto de múltiples ingresos en menos de 90 minutos
       const ninetyMinMs = 90 * 60 * 1000;
       const now = Date.now();
-      const cleanDni = socio.dni ? socio.dni.replace(/\D/g, '').slice(0, 8) : '';
       const yaEnSala = asistencias?.find((a) => {
         const aCleanDni = a.dni ? a.dni.replace(/\D/g, '').slice(0, 8) : '';
         const match =
-          (a.socio_id && socio.id && a.socio_id === socio.id) ||
+          (a.socio_id && effectiveSocio.id && a.socio_id === effectiveSocio.id) ||
           (cleanDni && aCleanDni && cleanDni === aCleanDni) ||
-          (a.nombre && socio.name && a.nombre.trim().toLowerCase() === socio.name.trim().toLowerCase());
+          (a.nombre && effectiveSocio.name && a.nombre.trim().toLowerCase() === effectiveSocio.name.trim().toLowerCase());
         if (!match) return false;
         const diffMs = now - new Date(a.fecha_ingreso).getTime();
         return diffMs >= 0 && diffMs < ninetyMinMs;
@@ -160,7 +192,7 @@ export function useMemberAttendance({
         playGymAlert('rebote');
         setLastScanStatus('activo');
         setLastScanMessage(
-          `El atleta ${socio.name} ya se encuentra entrenando en sala (ingresó a las ${horaIngreso}). No se duplica su ingreso.`
+          `El atleta ${effectiveSocio.name} ya se encuentra entrenando en sala (ingresó a las ${horaIngreso}). No se duplica su ingreso.`
         );
         return;
       }
@@ -168,21 +200,21 @@ export function useMemberAttendance({
       if (diffDays < 0) {
         playGymAlert('vencida');
         setLastScanStatus('vencido');
-        setLastScanMessage(`Membresía vencida hace ${Math.abs(diffDays)} días (${socio.expiresAt}).`);
+        setLastScanMessage(`Membresía vencida hace ${Math.abs(diffDays)} días (${effectiveSocio.expiresAt}).`);
       } else if (hasDebt) {
         playGymAlert('por_vencer');
         setLastScanStatus('deuda');
-        setLastScanMessage(`Membresía activa pero DEBE S/. ${socio.balanceDue}.00.`);
+        setLastScanMessage(`Membresía activa pero DEBE S/. ${effectiveSocio.balanceDue}.00.`);
       } else if (diffDays <= 7) {
         playGymAlert('por_vencer');
         setLastScanStatus('por_vencer');
-        setLastScanMessage(`Membresía por vencer en ${diffDays} días (${socio.expiresAt}).`);
-        await registrarIngreso(socio);
+        setLastScanMessage(`Membresía por vencer en ${diffDays} días (${effectiveSocio.expiresAt}).`);
+        await registrarIngreso(effectiveSocio);
       } else {
         playGymAlert('saludable');
         setLastScanStatus('activo');
         setLastScanMessage(`¡Pase Libre! Membresía vigente con ${diffDays} días restantes.`);
-        await registrarIngreso(socio);
+        await registrarIngreso(effectiveSocio);
       }
     },
     [asistencias, registrarIngreso]
