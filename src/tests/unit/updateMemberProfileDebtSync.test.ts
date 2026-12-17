@@ -1,25 +1,50 @@
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { getStoredMembers, saveStoredMembers, GymMember } from '../../data/gymStore';
 
-const mockRpc = vi.fn();
-const mockUpdateEq = vi.fn();
-const mockSelectMaybeSingle = vi.fn();
+const mockUpdate = vi.fn();
 
 vi.mock('../../lib/supabase', () => ({
   isSupabaseConfigured: () => true,
   supabase: {
-    rpc: (...args: any[]) => mockRpc(...args),
+    rpc: vi.fn(),
     from: (table: string) => {
       if (table === 'socios') {
         return {
-          select: () => ({
-            eq: () => ({
-              maybeSingle: () => mockSelectMaybeSingle(),
-            }),
-          }),
-          update: (payload: any) => ({
-            eq: (col: string, val: string) => mockUpdateEq(payload, col, val),
-          }),
+          update: (payload: any) => {
+            mockUpdate(payload);
+            return {
+              eq: () => ({
+                select: () => ({
+                  single: () =>
+                    Promise.resolve({
+                      data: {
+                        id: 'MEM-906',
+                        nombre: payload.nombre ?? 'Lisandra Villanueva Flores',
+                        dni: '42736878',
+                        email: null,
+                        celular: payload.celular ?? '917621911',
+                        plan: '1 mes · Musculación Libre',
+                        precio_plan: 80,
+                        tipo_pago: 'advance',
+                        adelanto_pagado: 7,
+                        saldo_pendiente: 73,
+                        fecha_limite_pago: null,
+                        metodo_pago: 'efectivo',
+                        numero_boleta: 'B001-351553',
+                        turno: 'manana',
+                        coach_asignado: 'Coach Camila Mendoza',
+                        observaciones: null,
+                        edad: null,
+                        sexo: 'Femenino',
+                        fecha_inicio: '2026-12-10',
+                        fecha_fin: '2027-01-10',
+                      },
+                      error: null,
+                    }),
+                }),
+              }),
+            };
+          },
         };
       }
       return {
@@ -33,7 +58,7 @@ vi.mock('../../lib/supabase', () => ({
 
 import { updateMemberProfile } from '../../lib/supabaseDb';
 
-describe('Pruebas Unitarias · Sincronización de Saldo en updateMemberProfile', () => {
+describe('Pruebas Unitarias · updateMemberProfile solo edita datos personales (A1)', () => {
   const MEMBER_CON_DEUDA: GymMember = {
     id: 'MEM-906',
     name: 'Lisandra Villanueva Flores',
@@ -56,82 +81,40 @@ describe('Pruebas Unitarias · Sincronización de Saldo en updateMemberProfile',
     localStorage.clear();
     saveStoredMembers([MEMBER_CON_DEUDA]);
     vi.clearAllMocks();
-    mockUpdateEq.mockResolvedValue({ error: null });
   });
 
-  it('invoca liquidar_saldo_socio cuando se reduce balanceDue de un socio con deuda en Supabase', async () => {
-    mockSelectMaybeSingle.mockResolvedValue({ data: { saldo_pendiente: 73 }, error: null });
-    mockRpc.mockResolvedValue({
-      data: {
-        success: true,
-        saldo_restante: 0,
-        adelanto_acumulado: 80,
-        tipo_pago: 'full',
-        numero_boleta: 'B001-999111',
-      },
-      error: null,
+  it('ignora campos financieros, plan y fechas de vigencia aunque se envíen en el payload', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+
+    const result = await updateMemberProfile('MEM-906', {
+      name: 'Lisandra Villanueva',
+      phone: '999888777',
+      balanceDue: 0,
+      advancePaid: 80,
+      paymentType: 'full',
+      plan: 'Otro Plan',
+      planPrice: 500,
+      expiresAt: '2025-01-01',
+      registeredAt: '2025-01-01',
     });
 
-    const result = await updateMemberProfile(
-      'MEM-906',
-      {
-        ...MEMBER_CON_DEUDA,
-        advancePaid: 80,
-        balanceDue: 0,
-        paymentType: 'full',
-        paymentMethod: 'yape',
-      },
-      'Marisol'
-    );
-
-    expect(mockRpc).toHaveBeenCalledWith('liquidar_saldo_socio', {
-      p_socio_id: 'MEM-906',
-      p_monto: 73,
-      p_metodo_pago: 'yape',
-      p_operador: 'Marisol',
-    });
-
-    const updatePayload = mockUpdateEq.mock.calls[0][0];
-    expect(updatePayload.saldo_pendiente).toBeUndefined();
-    expect(updatePayload.adelanto_pagado).toBeUndefined();
+    const sentPayload = mockUpdate.mock.calls[0][0];
+    expect(sentPayload.nombre).toBe('Lisandra Villanueva');
+    expect(sentPayload.celular).toBe('999888777');
+    expect(sentPayload.saldo_pendiente).toBeUndefined();
+    expect(sentPayload.adelanto_pagado).toBeUndefined();
+    expect(sentPayload.tipo_pago).toBeUndefined();
+    expect(sentPayload.plan).toBeUndefined();
+    expect(sentPayload.precio_plan).toBeUndefined();
+    expect(sentPayload.fecha_fin).toBeUndefined();
+    expect(sentPayload.fecha_inicio).toBeUndefined();
+    expect(warnSpy).toHaveBeenCalled();
 
     const updated = result.find((m) => m.id === 'MEM-906');
-    expect(updated?.balanceDue).toBe(0);
-    expect(updated?.advancePaid).toBe(80);
-    expect(updated?.receiptNumber).toBe('B001-999111');
-    expect(getStoredMembers().find((m) => m.id === 'MEM-906')?.balanceDue).toBe(0);
-  });
-
-  it('no modifica localStorage si liquidar_saldo_socio falla en Supabase', async () => {
-    mockSelectMaybeSingle.mockResolvedValue({ data: { saldo_pendiente: 73 }, error: null });
-    mockRpc.mockResolvedValue({
-      data: null,
-      error: { message: 'Error de red simulado' },
-    });
-
-    await expect(
-      updateMemberProfile('MEM-906', {
-        ...MEMBER_CON_DEUDA,
-        advancePaid: 80,
-        balanceDue: 0,
-        paymentType: 'full',
-      })
-    ).rejects.toThrow('Error al registrar el cobro en caja');
-
-    expect(mockUpdateEq).not.toHaveBeenCalled();
+    expect(updated?.balanceDue).toBe(73);
+    expect(updated?.expiresAt).toBe('2027-01-10');
     expect(getStoredMembers().find((m) => m.id === 'MEM-906')?.balanceDue).toBe(73);
-  });
 
-  it('no llama a liquidar_saldo_socio en ediciones normales sin reducción de deuda', async () => {
-    mockSelectMaybeSingle.mockResolvedValue({ data: { saldo_pendiente: 73 }, error: null });
-
-    await updateMemberProfile('MEM-906', {
-      name: 'Lisandra Villanueva Flores',
-      phone: '917621911',
-      balanceDue: 73,
-    });
-
-    expect(mockRpc).not.toHaveBeenCalled();
-    expect(mockUpdateEq).toHaveBeenCalledTimes(1);
+    warnSpy.mockRestore();
   });
 });

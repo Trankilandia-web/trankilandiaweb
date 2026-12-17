@@ -6,7 +6,6 @@ import {
   peruDayStartUTC,
   peruDayEndUTC,
 } from './dateUtils';
-import { getActiveStaffSession } from './staffStore';
 import {
   actualizarPasswordSocio,
   restablecerPasswordSocio,
@@ -2492,129 +2491,107 @@ export async function validarDocumentoSocio(
 }
 
 /**
- * Actualizar datos completos de un socio desde la gestión de su perfil
+ * Actualizar únicamente datos personales del socio desde la gestión de su perfil.
+ * Regla de oro (A1): nunca modifica saldo, adelanto, tipo de pago, plan, precio ni fechas de vigencia.
  */
 export async function updateMemberProfile(
   memberId: string,
-  data: Partial<GymMember>,
-  operador?: string
+  data: Partial<GymMember>
 ): Promise<GymMember[]> {
   const current = getStoredMembers();
-  let updated = current.map((m) => (m.id === memberId ? { ...m, ...data } : m));
+
+  const ignoredFields = ['balanceDue', 'advancePaid', 'paymentType', 'plan', 'planPrice', 'registeredAt', 'expiresAt'] as const;
+  const attemptedIgnored = ignoredFields.filter((k) => data[k] !== undefined);
+  if (attemptedIgnored.length > 0) {
+    console.warn(
+      `[updateMemberProfile] Campos financieros/vigencia ignorados (${attemptedIgnored.join(', ')}). Usa renovarMembresiaSocio o payMemberBalance.`
+    );
+  }
+
+  const personalPatch: Partial<GymMember> = {};
+  if (data.name !== undefined) personalPatch.name = data.name;
+  if (data.dni !== undefined) personalPatch.dni = data.dni;
+  if (data.phone !== undefined) personalPatch.phone = data.phone;
+  if (data.email !== undefined) personalPatch.email = data.email;
+  if (data.shift !== undefined) personalPatch.shift = data.shift;
+  if (data.coachName !== undefined) personalPatch.coachName = data.coachName;
+  if (data.observations !== undefined) personalPatch.observations = data.observations;
+  if (data.age !== undefined) personalPatch.age = data.age;
+  if (data.gender !== undefined) personalPatch.gender = data.gender;
+  if (data.documentStatus !== undefined) personalPatch.documentStatus = data.documentStatus;
+  if (data.documentType !== undefined) personalPatch.documentType = data.documentType;
+  if (data.documentNotes !== undefined) personalPatch.documentNotes = data.documentNotes;
+  if (data.documentUrl !== undefined) personalPatch.documentUrl = data.documentUrl;
+
+  let updated = current.map((m) => (m.id === memberId ? { ...m, ...personalPatch } : m));
 
   if (isSupabaseConfigured()) {
     try {
-      let saldoLiquidadoPorRpc = false;
-      let prevSaldo = 0;
-
-      // 1. Verificar saldo previo en Supabase si se está modificando saldo o adelanto
-      if (data.balanceDue !== undefined || data.advancePaid !== undefined) {
-        const { data: dbSocio, error: fetchErr } = await supabase
-          .from('socios')
-          .select('saldo_pendiente')
-          .eq('id', memberId)
-          .maybeSingle();
-
-        if (fetchErr) {
-          throw new Error(`No se pudo verificar el saldo actual del socio: ${fetchErr.message}`);
-        }
-
-        prevSaldo = Number(dbSocio?.saldo_pendiente) || 0;
-
-        // Si el socio tiene deuda activa en BD y se está reduciendo, ejecutar RPC atómica
-        // para actualizar saldo_pendiente, adelanto_pagado, boleta y registrar el ingreso en Caja.
-        if (prevSaldo > 0 && data.balanceDue !== undefined && data.balanceDue < prevSaldo) {
-          const nuevoSaldoSolicitado = Math.max(0, Number(data.balanceDue) || 0);
-          const montoALiquidar = Number((prevSaldo - nuevoSaldoSolicitado).toFixed(2));
-
-          if (montoALiquidar > 0) {
-            const staffOperador = operador || getActiveStaffSession()?.nombre || 'Recepción';
-            const { data: liqData, error: liqErr } = await supabase.rpc('liquidar_saldo_socio', {
-              p_socio_id: memberId,
-              p_monto: montoALiquidar,
-              p_metodo_pago: data.paymentMethod || 'efectivo',
-              p_operador: staffOperador,
-            });
-
-            if (liqErr || !liqData?.success) {
-              throw new Error(
-                `Error al registrar el cobro en caja: ${liqErr?.message || 'Liquidación rechazada por el servidor'}`
-              );
-            }
-
-            saldoLiquidadoPorRpc = true;
-            const remainingDebt = Number(liqData.saldo_restante) || 0;
-            const totalAdvance = Number(liqData.adelanto_acumulado) || 0;
-            const officialReceipt = liqData.numero_boleta;
-            const isFull = remainingDebt === 0;
-
-            updated = updated.map((m) =>
-              m.id === memberId
-                ? {
-                    ...m,
-                    balanceDue: remainingDebt,
-                    advancePaid: totalAdvance,
-                    paymentType: isFull ? ('full' as const) : ('advance' as const),
-                    paymentDueDate: isFull ? undefined : m.paymentDueDate,
-                    receiptNumber: officialReceipt || m.receiptNumber,
-                  }
-                : m
-            );
-          }
-        }
-      }
-
-      const dbPayload: any = {};
+      const dbPayload: Record<string, any> = {
+        updated_at: new Date().toISOString(),
+      };
       if (data.name !== undefined) dbPayload.nombre = data.name;
       if (data.dni !== undefined) dbPayload.dni = data.dni || null;
       if (data.phone !== undefined) dbPayload.celular = data.phone || null;
+      if (data.email !== undefined) dbPayload.email = data.email || null;
       if (data.observations !== undefined) dbPayload.observaciones = data.observations || null;
       if (data.shift !== undefined) dbPayload.turno = data.shift;
       if (data.coachName !== undefined) dbPayload.coach_asignado = data.coachName;
-      if (data.plan !== undefined) dbPayload.plan = data.plan;
-      if (data.planPrice !== undefined) dbPayload.precio_plan = data.planPrice;
-
-      // Solo actualizar adelanto_pagado / tipo_pago directamente si NO fueron
-      // gestionados por liquidar_saldo_socio (nunca escribir saldo_pendiente por UPDATE directo).
-      if (!saldoLiquidadoPorRpc) {
-        if (data.advancePaid !== undefined) dbPayload.adelanto_pagado = data.advancePaid;
-        if (data.paymentType !== undefined) dbPayload.tipo_pago = data.paymentType;
-      }
-
-      if (data.registeredAt !== undefined) {
-        dbPayload.fecha_inicio = normalizeDateToISO(data.registeredAt);
-      }
-      if (data.expiresAt !== undefined) {
-        dbPayload.fecha_fin = normalizeDateToISO(data.expiresAt);
-      }
       if (data.age !== undefined) dbPayload.edad = data.age;
       if (data.gender !== undefined) dbPayload.sexo = data.gender;
-      dbPayload.updated_at = new Date().toISOString();
 
-      const { error: updateErr } = await supabase.from('socios').update(dbPayload).eq('id', memberId);
+      const { data: savedRow, error: updateErr } = await supabase
+        .from('socios')
+        .update(dbPayload)
+        .eq('id', memberId)
+        .select('id, nombre, dni, email, celular, plan, precio_plan, tipo_pago, adelanto_pagado, saldo_pendiente, fecha_limite_pago, metodo_pago, numero_boleta, turno, coach_asignado, observaciones, edad, sexo, fecha_inicio, fecha_fin')
+        .single();
+
       if (updateErr) {
         console.error('[updateMemberProfile] Error actualizando socio en Supabase:', updateErr.message);
         throw new Error(`Error actualizando socio en base de datos: ${updateErr.message}`);
       }
 
-      // Sincronizar en public.profiles si el socio tiene DNI (aislado para evitar que RLS impida actualizar el perfil)
+      if (savedRow) {
+        const todayPeru = getLocalPeruDateString();
+        const isExpired = savedRow.fecha_fin ? savedRow.fecha_fin < todayPeru : false;
+        updated = updated.map((m) =>
+          m.id === memberId
+            ? {
+                ...m,
+                name: savedRow.nombre ?? m.name,
+                dni: savedRow.dni ?? m.dni,
+                email: savedRow.email ?? m.email,
+                phone: savedRow.celular ?? m.phone,
+                plan: savedRow.plan ?? m.plan,
+                planPrice: Number(savedRow.precio_plan ?? m.planPrice),
+                paymentType: (savedRow.tipo_pago as 'full' | 'advance') ?? m.paymentType,
+                advancePaid: Number(savedRow.adelanto_pagado ?? m.advancePaid),
+                balanceDue: Number(savedRow.saldo_pendiente ?? m.balanceDue),
+                paymentDueDate: savedRow.fecha_limite_pago ?? undefined,
+                paymentMethod: (savedRow.metodo_pago as any) ?? m.paymentMethod,
+                receiptNumber: savedRow.numero_boleta ?? m.receiptNumber,
+                shift: (savedRow.turno as 'manana' | 'tarde' | 'noche') ?? m.shift,
+                coachName: savedRow.coach_asignado ?? m.coachName,
+                observations: savedRow.observaciones ?? m.observations,
+                age: savedRow.edad ?? m.age,
+                gender: savedRow.sexo ?? m.gender,
+                registeredAt: savedRow.fecha_inicio ?? m.registeredAt,
+                expiresAt: savedRow.fecha_fin ?? m.expiresAt,
+                membershipStatus: isExpired ? 'inactive' : 'active',
+              }
+            : m
+        );
+      }
+
+      // Sincronizar datos personales básicos en public.profiles si el socio tiene DNI
       const targetMember = updated.find((m) => m.id === memberId);
       if (targetMember?.dni) {
-        let profStatus: 'activo' | 'vencido' | 'congelado' = 'activo';
-        if (targetMember.membershipStatus === 'inactive') {
-          profStatus = 'vencido';
-        }
-        if (targetMember.observations?.toLowerCase().includes('congelad')) {
-          profStatus = 'congelado';
-        }
-
         try {
           const { error: profErr } = await supabase
             .from('profiles')
             .update({
               full_name: targetMember.name,
-              membership_status: profStatus,
-              plan: targetMember.plan,
               updated_at: new Date().toISOString(),
             })
             .eq('dni', targetMember.dni);

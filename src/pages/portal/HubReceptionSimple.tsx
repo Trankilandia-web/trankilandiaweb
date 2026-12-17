@@ -3477,17 +3477,21 @@ export default function HubReceptionSimple() {
             setSocioParaGestionar(null);
             iniciarCobroDeuda(m);
           }}
+          onOpenRenewalModal={(m) => {
+            setSocioParaGestionar(null);
+            abrirModalRenovacion(m);
+          }}
           onSave={async (updated) => {
-            const cleanDni = updated.dni ? updated.dni.replace(/\D/g, '').slice(0, 8) : '';
-            const memberToSave: GymMember = {
-              ...updated,
-              name: updated.name.trim(),
-              dni: cleanDni || updated.dni,
-            };
+            const personalPatch: Partial<GymMember> = { ...updated };
+            if (updated.name !== undefined) personalPatch.name = updated.name.trim();
+            if (updated.dni) {
+              const cleanDni = updated.dni.replace(/\D/g, '').slice(0, 8);
+              personalPatch.dni = cleanDni || updated.dni;
+            }
 
             try {
-              const updatedList = await updateMemberProfile(memberToSave.id, memberToSave);
-              const savedMember = updatedList.find((m) => m.id === memberToSave.id) || memberToSave;
+              const updatedList = await updateMemberProfile(socioParaGestionar.id, personalPatch);
+              const savedMember = updatedList.find((m) => m.id === socioParaGestionar.id) || socioParaGestionar;
               setMembers(updatedList);
               saveStoredMembers(updatedList);
 

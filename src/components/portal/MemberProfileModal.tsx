@@ -31,6 +31,7 @@ interface MemberProfileModalProps {
   member: GymMember | null;
   onSave: (updatedMember: GymMember) => Promise<void>;
   onOpenPaymentModal?: (member: GymMember) => void;
+  onOpenRenewalModal?: (member: GymMember) => void;
   initialTab?: 'personal' | 'membership' | 'shift' | 'documentos';
   isNew?: boolean;
 }
@@ -41,6 +42,7 @@ export default function MemberProfileModal({
   member,
   onSave,
   onOpenPaymentModal,
+  onOpenRenewalModal,
   initialTab = 'personal',
   isNew = false,
 }: MemberProfileModalProps) {
@@ -95,6 +97,10 @@ export default function MemberProfileModal({
   };
 
   const handlePlanSelect = (planName: string) => {
+    if (!isNew && onOpenRenewalModal) {
+      onOpenRenewalModal(member);
+      return;
+    }
     const found = gymPlans.find((p) => p.name === planName);
     if (found) {
       setFormData((prev) => {
@@ -118,6 +124,10 @@ export default function MemberProfileModal({
 
   // Renovación Rápida con 1 Clic
   const handleQuickRenew = (months: number = 1) => {
+    if (!isNew && onOpenRenewalModal) {
+      onOpenRenewalModal(member);
+      return;
+    }
     const defaultPlan = gymPlans[0] || { name: '1 Mes · Musculación Libre', price: 80, months: 1 };
     const targetPlan = gymPlans.find((p) => (p.months || 1) === months) || defaultPlan;
     const todayStr = getLocalPeruDateString();
@@ -156,11 +166,34 @@ export default function MemberProfileModal({
 
     setIsSaving(true);
     try {
-      await onSave({
-        ...formData,
-        name: formData.name.trim(),
-        dni: cleanDni || formData.dni,
-      });
+      if (isNew) {
+        await onSave({
+          ...formData,
+          name: formData.name.trim(),
+          dni: cleanDni || formData.dni,
+        });
+      } else {
+        // Solo enviar los campos personales que cambiaron respecto al socio original (Regla de oro A1)
+        const personalPatch: Partial<GymMember> & { id: string } = { id: member.id };
+        const trimmedName = formData.name.trim();
+        if (trimmedName !== (member.name || '').trim()) personalPatch.name = trimmedName;
+        if ((cleanDni || '') !== (member.dni || '')) personalPatch.dni = cleanDni || '';
+        if ((formData.phone || '') !== (member.phone || '')) personalPatch.phone = formData.phone || '';
+        if ((formData.email || '') !== (member.email || '')) personalPatch.email = formData.email || '';
+        if (formData.shift !== member.shift) personalPatch.shift = formData.shift;
+        if (formData.coachName !== member.coachName) personalPatch.coachName = formData.coachName;
+        if ((formData.observations || '') !== (member.observations || '')) {
+          personalPatch.observations = formData.observations || '';
+        }
+        if (formData.age !== member.age) personalPatch.age = formData.age;
+        if (formData.gender !== member.gender) personalPatch.gender = formData.gender;
+        if (formData.documentStatus !== member.documentStatus) personalPatch.documentStatus = formData.documentStatus;
+        if (formData.documentType !== member.documentType) personalPatch.documentType = formData.documentType;
+        if (formData.documentNotes !== member.documentNotes) personalPatch.documentNotes = formData.documentNotes;
+        if (formData.documentUrl !== member.documentUrl) personalPatch.documentUrl = formData.documentUrl;
+
+        await onSave(personalPatch as GymMember);
+      }
       setSuccessMsg(isNew ? '¡Socio inscrito con éxito!' : '¡Perfil del socio actualizado correctamente!');
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch {
@@ -548,9 +581,10 @@ export default function MemberProfileModal({
                     <input
                       type="number"
                       min={0}
+                      readOnly={!isNew}
                       value={formData.planPrice}
-                      onChange={(e) => handleInputChange('planPrice', Number(e.target.value))}
-                      className="w-24 bg-zinc-900 border border-white/10 rounded-lg px-2 py-1 text-sm font-bold text-white text-right focus:outline-none focus:border-amber-400"
+                      onChange={(e) => isNew && handleInputChange('planPrice', Number(e.target.value))}
+                      className={`w-24 bg-zinc-900 border border-white/10 rounded-lg px-2 py-1 text-sm font-bold text-white text-right focus:outline-none focus:border-amber-400 ${!isNew ? 'opacity-70 cursor-not-allowed' : ''}`}
                     />
                   </div>
                 </div>
@@ -562,9 +596,10 @@ export default function MemberProfileModal({
                     <input
                       type="number"
                       min={0}
+                      readOnly={!isNew}
                       value={formData.advancePaid}
-                      onChange={(e) => handleInputChange('advancePaid', Number(e.target.value))}
-                      className="w-24 bg-zinc-900 border border-white/10 rounded-lg px-2 py-1 text-sm font-bold text-emerald-400 text-right focus:outline-none focus:border-amber-400"
+                      onChange={(e) => isNew && handleInputChange('advancePaid', Number(e.target.value))}
+                      className={`w-24 bg-zinc-900 border border-white/10 rounded-lg px-2 py-1 text-sm font-bold text-emerald-400 text-right focus:outline-none focus:border-amber-400 ${!isNew ? 'opacity-70 cursor-not-allowed' : ''}`}
                     />
                   </div>
                 </div>
@@ -646,9 +681,10 @@ export default function MemberProfileModal({
                   </label>
                   <input
                     type="date"
+                    readOnly={!isNew}
                     value={formData.registeredAt ? normalizeDateToISO(formData.registeredAt) : todayISO}
-                    onChange={(e) => handleInputChange('registeredAt', e.target.value)}
-                    className="w-full bg-zinc-950 border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-amber-400 font-mono"
+                    onChange={(e) => isNew && handleInputChange('registeredAt', e.target.value)}
+                    className={`w-full bg-zinc-950 border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-amber-400 font-mono ${!isNew ? 'opacity-70 cursor-not-allowed' : ''}`}
                   />
                 </div>
 
@@ -658,8 +694,10 @@ export default function MemberProfileModal({
                   </label>
                   <input
                     type="date"
+                    readOnly={!isNew}
                     value={formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : ''}
                     onChange={(e) => {
+                      if (!isNew) return;
                       const val = e.target.value;
                       handleInputChange('expiresAt', val);
                       if (val >= todayISO) {
@@ -673,7 +711,7 @@ export default function MemberProfileModal({
                         }
                       }
                     }}
-                    className="w-full bg-zinc-950 border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-amber-400 font-mono"
+                    className={`w-full bg-zinc-950 border border-white/10 rounded-xl px-3.5 py-2 text-sm text-white focus:outline-none focus:border-amber-400 font-mono ${!isNew ? 'opacity-70 cursor-not-allowed' : ''}`}
                   />
                   {/* Extensiones Rápidas de Membresía */}
                   <div className="flex items-center gap-1.5 mt-2 flex-wrap">
@@ -681,6 +719,10 @@ export default function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => {
+                        if (!isNew && onOpenRenewalModal) {
+                          onOpenRenewalModal(member);
+                          return;
+                        }
                         const currentExp = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : '';
                         const base = currentExp && currentExp >= todayISO ? currentExp : todayISO;
                         const nextISO = addDaysToLocalPeruDate(30, base);
@@ -701,6 +743,10 @@ export default function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => {
+                        if (!isNew && onOpenRenewalModal) {
+                          onOpenRenewalModal(member);
+                          return;
+                        }
                         const currentExp = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : '';
                         const base = currentExp && currentExp >= todayISO ? currentExp : todayISO;
                         const nextISO = addDaysToLocalPeruDate(90, base);
@@ -721,6 +767,10 @@ export default function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => {
+                        if (!isNew && onOpenRenewalModal) {
+                          onOpenRenewalModal(member);
+                          return;
+                        }
                         const currentExp = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : '';
                         const base = currentExp && currentExp >= todayISO ? currentExp : todayISO;
                         const nextISO = addMonthsToPeruDate(base, 12);
@@ -748,7 +798,9 @@ export default function MemberProfileModal({
                 </label>
                 <select
                   value={formData.membershipStatus}
+                  disabled={!isNew}
                   onChange={(e) => {
+                    if (!isNew) return;
                     const newStatus = e.target.value as 'active' | 'expiring' | 'inactive';
                     handleInputChange('membershipStatus', newStatus);
                     if (newStatus === 'active') {
