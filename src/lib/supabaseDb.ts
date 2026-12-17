@@ -1,6 +1,7 @@
 import { supabase, isSupabaseConfigured } from './supabase';
 import { extraerDniPeru } from './dniParser';
 import { getLocalPeruDateString } from './dateUtils';
+import { getActiveStaffSession } from './staffStore';
 import {
   actualizarPasswordSocio,
   restablecerPasswordSocio,
@@ -2487,14 +2488,74 @@ export async function validarDocumentoSocio(
  */
 export async function updateMemberProfile(
   memberId: string,
-  data: Partial<GymMember>
+  data: Partial<GymMember>,
+  operador?: string
 ): Promise<GymMember[]> {
   const current = getStoredMembers();
-  const updated = current.map((m) => (m.id === memberId ? { ...m, ...data } : m));
-  saveStoredMembers(updated);
+  let updated = current.map((m) => (m.id === memberId ? { ...m, ...data } : m));
 
   if (isSupabaseConfigured()) {
     try {
+      let saldoLiquidadoPorRpc = false;
+      let prevSaldo = 0;
+
+      // 1. Verificar saldo previo en Supabase si se está modificando saldo o adelanto
+      if (data.balanceDue !== undefined || data.advancePaid !== undefined) {
+        const { data: dbSocio, error: fetchErr } = await supabase
+          .from('socios')
+          .select('saldo_pendiente')
+          .eq('id', memberId)
+          .maybeSingle();
+
+        if (fetchErr) {
+          throw new Error(`No se pudo verificar el saldo actual del socio: ${fetchErr.message}`);
+        }
+
+        prevSaldo = Number(dbSocio?.saldo_pendiente) || 0;
+
+        // Si el socio tiene deuda activa en BD y se está reduciendo, ejecutar RPC atómica
+        // para actualizar saldo_pendiente, adelanto_pagado, boleta y registrar el ingreso en Caja.
+        if (prevSaldo > 0 && data.balanceDue !== undefined && data.balanceDue < prevSaldo) {
+          const nuevoSaldoSolicitado = Math.max(0, Number(data.balanceDue) || 0);
+          const montoALiquidar = Number((prevSaldo - nuevoSaldoSolicitado).toFixed(2));
+
+          if (montoALiquidar > 0) {
+            const staffOperador = operador || getActiveStaffSession()?.nombre || 'Recepción';
+            const { data: liqData, error: liqErr } = await supabase.rpc('liquidar_saldo_socio', {
+              p_socio_id: memberId,
+              p_monto: montoALiquidar,
+              p_metodo_pago: data.paymentMethod || 'efectivo',
+              p_operador: staffOperador,
+            });
+
+            if (liqErr || !liqData?.success) {
+              throw new Error(
+                `Error al registrar el cobro en caja: ${liqErr?.message || 'Liquidación rechazada por el servidor'}`
+              );
+            }
+
+            saldoLiquidadoPorRpc = true;
+            const remainingDebt = Number(liqData.saldo_restante) || 0;
+            const totalAdvance = Number(liqData.adelanto_acumulado) || 0;
+            const officialReceipt = liqData.numero_boleta;
+            const isFull = remainingDebt === 0;
+
+            updated = updated.map((m) =>
+              m.id === memberId
+                ? {
+                    ...m,
+                    balanceDue: remainingDebt,
+                    advancePaid: totalAdvance,
+                    paymentType: isFull ? ('full' as const) : ('advance' as const),
+                    paymentDueDate: isFull ? undefined : m.paymentDueDate,
+                    receiptNumber: officialReceipt || m.receiptNumber,
+                  }
+                : m
+            );
+          }
+        }
+      }
+
       const dbPayload: any = {};
       if (data.name !== undefined) dbPayload.nombre = data.name;
       if (data.dni !== undefined) dbPayload.dni = data.dni || null;
@@ -2504,13 +2565,14 @@ export async function updateMemberProfile(
       if (data.coachName !== undefined) dbPayload.coach_asignado = data.coachName;
       if (data.plan !== undefined) dbPayload.plan = data.plan;
       if (data.planPrice !== undefined) dbPayload.precio_plan = data.planPrice;
-      if (data.advancePaid !== undefined) dbPayload.adelanto_pagado = data.advancePaid;
-      // IMPORTANTE: saldo_pendiente NO se actualiza directamente desde updateMemberProfile.
-      // Toda liquidación o abono debe realizarse mediante liquidar_saldo_socio (RPC SECURITY DEFINER).
-      // Si se necesita ajustar el tipo de pago sin modificar el saldo, se permite aquí.
-      if (data.paymentType !== undefined) {
-        dbPayload.tipo_pago = data.paymentType;
+
+      // Solo actualizar adelanto_pagado / tipo_pago directamente si NO fueron
+      // gestionados por liquidar_saldo_socio (nunca escribir saldo_pendiente por UPDATE directo).
+      if (!saldoLiquidadoPorRpc) {
+        if (data.advancePaid !== undefined) dbPayload.adelanto_pagado = data.advancePaid;
+        if (data.paymentType !== undefined) dbPayload.tipo_pago = data.paymentType;
       }
+
       if (data.registeredAt !== undefined) {
         dbPayload.fecha_inicio = normalizeDateToISO(data.registeredAt);
       }
@@ -2562,6 +2624,7 @@ export async function updateMemberProfile(
     }
   }
 
+  saveStoredMembers(updated);
   return updated;
 }
 

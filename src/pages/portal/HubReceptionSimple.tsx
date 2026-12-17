@@ -262,6 +262,7 @@ export default function HubReceptionSimple() {
       setCatalogPlans(getStoredCatalogPlans());
 
       if (sociosSupabase && sociosSupabase.length > 0) {
+        const previousLocalMap = new Map(getStoredMembers().map((m) => [m.id, m]));
         // Mapear a GymMember local
         const mappedMembers: GymMember[] = sociosSupabase.map((s) => ({
           id: s.id,
@@ -281,7 +282,7 @@ export default function HubReceptionSimple() {
           expiresAt: s.fecha_fin,
           coachName: s.coach_asignado,
           shift: s.turno,
-          registeredAt: getLocalPeruDateString(),
+          registeredAt: previousLocalMap.get(s.id)?.registeredAt || getLocalPeruDateString(),
         }));
         setMembers(mappedMembers);
         saveStoredMembers(mappedMembers);
@@ -706,13 +707,8 @@ export default function HubReceptionSimple() {
     const fechaFinActual = socio.fecha_fin || socio.expiresAt || '';
 
     const today = getLocalPeruDateString();
-    let fechaInicioCalculada = today;
-    let modo: 'hoy' | 'continuidad' | 'manual' = 'hoy';
-
-    if (fechaFinActual && fechaFinActual >= today) {
-      fechaInicioCalculada = addDaysToLocalPeruDate(1, fechaFinActual);
-      modo = 'continuidad';
-    }
+    const fechaInicioCalculada = today;
+    const modo: 'hoy' | 'continuidad' | 'manual' = 'hoy';
 
     const catalog = getStoredCatalogPlans();
     const found = catalog.find((p) => p.name === planActual);
@@ -847,14 +843,9 @@ export default function HubReceptionSimple() {
     const planActual = socio.plan || 'Plan Libre Mensual (Adulto)';
     const precioActual = Number(socio.precio_plan || socio.planPrice) || 80;
     const turno = (socio.turno || socio.shift || 'manana') as 'manana' | 'tarde' | 'noche';
-    const fechaFinActual = socio.fecha_fin || socio.expiresAt || '';
 
-    // Si aún no vence, inicia al día siguiente de su expiración para continuidad perfecta; si ya venció, inicia hoy
+    // En todo caso de renovación, colocar automáticamente el día actual (Perú)
     const today = getLocalPeruDateString();
-    let fechaInicioCalculada = today;
-    if (fechaFinActual && fechaFinActual >= today) {
-      fechaInicioCalculada = addDaysToLocalPeruDate(1, fechaFinActual);
-    }
 
     setFormDni(cleanDni);
     setFormNombre(nombre);
@@ -866,8 +857,8 @@ export default function HubReceptionSimple() {
     setFormAdelanto(precioActual);
     setFormIsRenewal(true);
     setFormDniLocked(true); // Bloquear DNI ya que es el identificador oficial de cuenta
-    setTipoInicio('personalizado');
-    setFechaInicioManual(fechaInicioCalculada);
+    setTipoInicio('hoy');
+    setFechaInicioManual(today);
 
     const catalog = getStoredCatalogPlans();
     const found = catalog.find((p) => p.name === planActual);
@@ -910,6 +901,8 @@ export default function HubReceptionSimple() {
         setFormTurno((existing.shift as any) || 'manana');
         setFormIsRenewal(true);
         setFormDniLocked(true);
+        setTipoInicio('hoy');
+        setFechaInicioManual(getLocalPeruDateString());
         return;
       } else if (formIsRenewal) {
         // Si venía de una renovación de otro socio y cambió a un DNI nuevo, limpiar campos
@@ -3507,6 +3500,10 @@ export default function HubReceptionSimple() {
           isOpen={!!socioParaGestionar}
           onClose={() => setSocioParaGestionar(null)}
           member={socioParaGestionar}
+          onOpenPaymentModal={(m) => {
+            setSocioParaGestionar(null);
+            iniciarCobroDeuda(m);
+          }}
           onSave={async (updated) => {
             const cleanDni = updated.dni ? updated.dni.replace(/\D/g, '').slice(0, 8) : '';
             const memberToSave: GymMember = {
@@ -3517,32 +3514,30 @@ export default function HubReceptionSimple() {
 
             try {
               const updatedList = await updateMemberProfile(memberToSave.id, memberToSave);
+              const savedMember = updatedList.find((m) => m.id === memberToSave.id) || memberToSave;
               setMembers(updatedList);
               saveStoredMembers(updatedList);
-              setGestionSuccessMsg(`Ficha de ${memberToSave.name} actualizada correctamente.`);
+
+              if (lastScannedSocio && lastScannedSocio.id === savedMember.id) {
+                setLastScannedSocio({
+                  ...lastScannedSocio,
+                  nombre: savedMember.name,
+                  dni: savedMember.dni || '',
+                  plan: savedMember.plan,
+                  fecha_fin: savedMember.expiresAt || getLocalPeruDateString(),
+                  saldo_pendiente: savedMember.balanceDue,
+                  tiene_deuda_activa: savedMember.balanceDue > 0,
+                });
+              }
+
+              setGestionSuccessMsg(`Ficha de ${savedMember.name} actualizada correctamente.`);
               setSocioParaGestionar(null);
               setTimeout(() => setGestionSuccessMsg(null), 3500);
             } catch (err: any) {
               console.error('[MemberProfileModal.onSave] Error actualizando socio:', err);
               alert(`Error al guardar en base de datos: ${err.message || 'Fallo de conexión'}. Verifique la red.`);
-              const localList = [memberToSave, ...members.filter((m) => m.id !== memberToSave.id)];
-              setMembers(localList);
-              saveStoredMembers(localList);
+              throw err;
             }
-
-            if (lastScannedSocio && lastScannedSocio.id === memberToSave.id) {
-              setLastScannedSocio({
-                ...lastScannedSocio,
-                nombre: memberToSave.name,
-                dni: memberToSave.dni || '',
-                plan: memberToSave.plan,
-                fecha_fin: memberToSave.expiresAt || getLocalPeruDateString(),
-              });
-            }
-
-            setGestionSuccessMsg(`Ficha de ${memberToSave.name} actualizada correctamente.`);
-            setSocioParaGestionar(null);
-            setTimeout(() => setGestionSuccessMsg(null), 3500);
           }}
         />
       )}

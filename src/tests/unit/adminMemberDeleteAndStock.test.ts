@@ -1,6 +1,16 @@
-import { describe, it, expect, beforeEach } from 'vitest';
-import { eliminarSocio, registrarVentaPOS, obtenerProductosInventario } from '../../lib/supabaseDb';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { getStoredMembers, saveStoredMembers, GymMember } from '../../data/gymStore';
+
+// Aislar de Supabase en producción para que las pruebas unitarias no alteren stock ni datos reales
+vi.mock('../../lib/supabase', () => ({
+  isSupabaseConfigured: () => false,
+  supabase: {
+    rpc: vi.fn(),
+    from: vi.fn(),
+  },
+}));
+
+import { eliminarSocio, registrarVentaPOS, obtenerProductosInventario } from '../../lib/supabaseDb';
 
 describe('Pruebas Unitarias · Eliminación de Socios y Descuento de Stock en POS', () => {
   const MOCK_MEMBER: GymMember = {
@@ -54,10 +64,6 @@ describe('Pruebas Unitarias · Eliminación de Socios y Descuento de Stock en PO
       const prodsActualizados = await obtenerProductosInventario();
       const updated = prodsActualizados.find((p) => p.id === targetProd.id);
       expect(updated?.stock_actual).toBe(initialStock - 1);
-
-      // Revertir el stock descontado en el test para no alterar los datos reales
-      const { supabase } = await import('../../lib/supabase');
-      await supabase.from('productos').update({ stock_actual: initialStock }).eq('id', targetProd.id);
     }
   }, 20000);
 });

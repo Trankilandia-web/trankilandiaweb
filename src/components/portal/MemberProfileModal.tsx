@@ -19,6 +19,7 @@ import {
 import { GymMember, getStoredCatalogPlans, CatalogPlanOption } from '../../data/gymStore';
 import { OFFICIAL_COACHES } from '../../pages/portal/ClientePortal';
 import { normalizeDateToISO } from '../../lib/supabaseDb';
+import { getLocalPeruDateString } from '../../lib/dateUtils';
 
 interface MemberProfileModalProps {
   isOpen: boolean;
@@ -94,10 +95,10 @@ export default function MemberProfileModal({
     if (found) {
       setFormData((prev) => {
         const newPrice = found.price;
-        const expDate = new Date();
+        const todayStr = getLocalPeruDateString();
+        const expDate = new Date(todayStr + 'T12:00:00');
         expDate.setMonth(expDate.getMonth() + (found.months || 1));
         const newExpiresAt = expDate.toISOString().split('T')[0];
-        const todayStr = new Date().toISOString().split('T')[0];
         return {
           ...prev,
           plan: found.name,
@@ -106,7 +107,7 @@ export default function MemberProfileModal({
           balanceDue: 0,
           paymentType: 'full',
           membershipStatus: 'active',
-          registeredAt: prev.registeredAt && prev.registeredAt !== 'Oct 2026' ? prev.registeredAt : todayStr,
+          registeredAt: todayStr,
           expiresAt: newExpiresAt,
         };
       });
@@ -117,10 +118,10 @@ export default function MemberProfileModal({
   const handleQuickRenew = (months: number = 1) => {
     const defaultPlan = gymPlans[0] || { name: '1 Mes · Musculación Libre', price: 80, months: 1 };
     const targetPlan = gymPlans.find((p) => (p.months || 1) === months) || defaultPlan;
-    const expDate = new Date();
+    const todayStr = getLocalPeruDateString();
+    const expDate = new Date(todayStr + 'T12:00:00');
     expDate.setMonth(expDate.getMonth() + months);
     const newExpiresAt = expDate.toISOString().split('T')[0];
-    const todayStr = new Date().toISOString().split('T')[0];
 
     setFormData((prev) => ({
       ...prev,
@@ -173,7 +174,7 @@ export default function MemberProfileModal({
 
   const hasDebt = formData.balanceDue > 0;
   const isSinPlan = !formData.plan || formData.plan === 'Sin Membresía Activa' || formData.planPrice === 0;
-  const todayISO = new Date().toISOString().split('T')[0];
+  const todayISO = getLocalPeruDateString();
   const isExpired = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) < todayISO : true;
   const isInactive = formData.membershipStatus === 'inactive' || isSinPlan || isExpired;
 
@@ -584,13 +585,19 @@ export default function MemberProfileModal({
                   <button
                     type="button"
                     onClick={() => {
+                      if (!isNew && member.balanceDue > 0 && onOpenPaymentModal) {
+                        onOpenPaymentModal(member);
+                        return;
+                      }
                       handleInputChange('advancePaid', formData.planPrice);
                       handleInputChange('balanceDue', 0);
                       handleInputChange('paymentType', 'full');
                     }}
                     className="flex-1 py-1.5 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white text-xs font-mono transition-colors cursor-pointer border border-white/5"
                   >
-                    Marcar Pagado 100%
+                    {!isNew && member.balanceDue > 0 && onOpenPaymentModal
+                      ? 'Liquidar 100% en Caja'
+                      : 'Marcar Pagado 100%'}
                   </button>
 
                   {hasDebt && onOpenPaymentModal && (
@@ -604,6 +611,32 @@ export default function MemberProfileModal({
                     </button>
                   )}
                 </div>
+
+                {/* Si el operador redujo manualmente la deuda en el formulario, exigir método de pago para registrar el ingreso en Caja */}
+                {!isNew && member.balanceDue > 0 && formData.balanceDue < member.balanceDue && (
+                  <div className="pt-2 border-t border-white/10 space-y-2">
+                    <div className="flex items-center justify-between text-[11px] text-emerald-300 font-bold">
+                      <span>Se registrará abono en Caja al guardar:</span>
+                      <span>S/. {(member.balanceDue - formData.balanceDue).toFixed(2)}</span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(['efectivo', 'yape', 'plin', 'tarjeta'] as const).map((met) => (
+                        <button
+                          key={met}
+                          type="button"
+                          onClick={() => handleInputChange('paymentMethod', met)}
+                          className={`py-1.5 rounded-lg border text-[11px] font-bold uppercase cursor-pointer transition-colors ${
+                            formData.paymentMethod === met
+                              ? 'bg-emerald-500 text-black border-emerald-400'
+                              : 'bg-zinc-900 border-white/10 text-zinc-400 hover:text-white'
+                          }`}
+                        >
+                          {met}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">

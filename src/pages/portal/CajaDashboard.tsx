@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { getLocalPeruDateString } from '../../lib/dateUtils';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Receipt,
@@ -1048,10 +1049,9 @@ export default function CajaDashboard() {
       members.find((m) => m.dni && m.dni.trim() === cleanDni) ||
       getStoredMembers().find((m) => m.dni && m.dni.trim() === cleanDni);
 
-    // Calcular fecha de vencimiento: si ya tiene membresía vigente, extender desde esa fecha
-    const baseDate = existingMember && existingMember.expiresAt && new Date(existingMember.expiresAt) > new Date()
-      ? new Date(existingMember.expiresAt)
-      : new Date();
+    // Calcular fecha de inicio y vencimiento desde el día actual (Perú)
+    const todayPeru = getLocalPeruDateString();
+    const baseDate = new Date(todayPeru + 'T12:00:00');
     baseDate.setDate(baseDate.getDate() + durationDays);
     const expDateISO = baseDate.toISOString().slice(0, 10);
 
@@ -1086,7 +1086,7 @@ export default function CajaDashboard() {
         expiresAt: expDateISO,
         coachName: COACHES_BY_SHIFT[clientShift],
         shift: clientShift,
-        registeredAt: new Date().toISOString().slice(0, 10),
+        registeredAt: todayPeru,
         documentStatus: docStatus || existingMember.documentStatus,
         documentType: (isEscolar ? 'dni_escolar' : isUniv ? 'carnet_estudiante' : null) || existingMember.documentType,
         documentNotes: docVerifiedInPerson ? 'Verificado físicamente en mostrador de recepción' : existingMember.documentNotes,
@@ -1133,7 +1133,7 @@ export default function CajaDashboard() {
         expiresAt: expDateISO,
         coachName: COACHES_BY_SHIFT[clientShift],
         shift: clientShift,
-        registeredAt: new Date().toISOString().slice(0, 10),
+        registeredAt: todayPeru,
         documentStatus: docStatus,
         documentType: isEscolar ? 'dni_escolar' : isUniv ? 'carnet_estudiante' : null,
         documentNotes: docVerifiedInPerson ? 'Verificado físicamente en mostrador de recepción' : undefined,
@@ -3934,13 +3934,14 @@ export default function CajaDashboard() {
           initialTab={profileModalTab}
           onSave={async (updated) => {
             const next = await updateMemberProfile(updated.id, updated);
+            const saved = next.find((m) => m.id === updated.id) || updated;
             setMembers(next);
 
             // Calcular días restantes y estado calculados reales
             const today = new Date();
             today.setHours(0, 0, 0, 0);
             let diasRestantes = 0;
-            const fechaFin = updated.expiresAt ? normalizeDateToISO(updated.expiresAt) : '';
+            const fechaFin = saved.expiresAt ? normalizeDateToISO(saved.expiresAt) : '';
             if (fechaFin) {
               const expDate = new Date(fechaFin);
               if (!isNaN(expDate.getTime())) {
@@ -3949,8 +3950,8 @@ export default function CajaDashboard() {
               }
             }
 
-            const isSinPlan = !updated.plan || updated.plan === 'Sin Membresía Activa' || updated.planPrice === 0;
-            const isInactive = updated.membershipStatus === 'inactive' || isSinPlan;
+            const isSinPlan = !saved.plan || saved.plan === 'Sin Membresía Activa' || saved.planPrice === 0;
+            const isInactive = saved.membershipStatus === 'inactive' || isSinPlan;
             const estadoCalculado: 'activo' | 'por_vencer' | 'vencido' =
               isInactive || diasRestantes < 0
                 ? 'vencido'
@@ -3959,23 +3960,23 @@ export default function CajaDashboard() {
                 : 'activo';
 
             const updatedSocioRecepcion: SocioRecepcion = {
-              id: updated.id,
-              dni: updated.dni || '',
-              nombre: updated.name,
-              plan: updated.plan,
-              precio_plan: updated.planPrice,
-              tipo_pago: updated.paymentType,
-              adelanto_pagado: updated.advancePaid,
-              saldo_pendiente: updated.balanceDue,
-              fecha_limite_pago: updated.paymentDueDate || null,
+              id: saved.id,
+              dni: saved.dni || '',
+              nombre: saved.name,
+              plan: saved.plan,
+              precio_plan: saved.planPrice,
+              tipo_pago: saved.paymentType,
+              adelanto_pagado: saved.advancePaid,
+              saldo_pendiente: saved.balanceDue,
+              fecha_limite_pago: saved.paymentDueDate || null,
               fecha_fin: fechaFin,
-              turno: updated.shift || 'manana',
-              coach_asignado: updated.coachName || 'Coach Marcos Rivas',
+              turno: saved.shift || 'manana',
+              coach_asignado: saved.coachName || 'Coach Marcos Rivas',
               dias_restantes: diasRestantes,
               estado_calculado: estadoCalculado,
-              tiene_deuda_activa: updated.balanceDue > 0,
-              numero_boleta: updated.receiptNumber || 'B001-000000',
-              observaciones: updated.observations || null,
+              tiene_deuda_activa: saved.balanceDue > 0,
+              numero_boleta: saved.receiptNumber || 'B001-000000',
+              observaciones: saved.observations || null,
             };
 
             // 1. Actualizar mapa en memoria de recepción

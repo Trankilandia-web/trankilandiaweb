@@ -1,6 +1,16 @@
-import { describe, it, expect, beforeEach, afterAll } from 'vitest';
-import { renovarMembresiaSocio, RenovarMembresiaParams } from '../../lib/supabaseDb';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { getStoredMembers, saveStoredMembers, GymMember } from '../../data/gymStore';
+
+// Aislar completamente de Supabase en producción: probar la lógica local sin escribir en BD real
+vi.mock('../../lib/supabase', () => ({
+  isSupabaseConfigured: () => false,
+  supabase: {
+    rpc: vi.fn(),
+    from: vi.fn(),
+  },
+}));
+
+import { renovarMembresiaSocio, RenovarMembresiaParams } from '../../lib/supabaseDb';
 
 describe('Pruebas Unitarias · Renovación de Membresías y Manejo de Errores', () => {
   const MOCK_MEMBER_676: GymMember = {
@@ -42,25 +52,6 @@ describe('Pruebas Unitarias · Renovación de Membresías y Manejo de Errores', 
   beforeEach(() => {
     localStorage.clear();
     saveStoredMembers([MOCK_MEMBER_676, MOCK_MEMBER_188]);
-  });
-
-  afterAll(async () => {
-    // Restore clean production state
-    await renovarMembresiaSocio({
-      socioId: 'MEM-676',
-      plan: 'Plan Libre Mensual (Adulto)',
-      precioPlan: 80,
-      tipoPago: 'full',
-      adelantoPagado: 80,
-      saldoPendiente: 0,
-      fechaInicio: '2026-11-10',
-      fechaFin: '2026-12-10',
-      metodoPago: 'efectivo',
-      numeroBoleta: 'B001-000933',
-      turno: 'manana',
-      registrarIngreso: false,
-      operador: 'Recepción',
-    });
   });
 
   it('renovarMembresiaSocio valida parámetros requeridos y rechaza socioId vacío', async () => {
