@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react';
-import { getLocalPeruDateString } from '../../lib/dateUtils';
+import { getLocalPeruDateString, calculateDaysRemaining, addDaysToLocalPeruDate } from '../../lib/dateUtils';
 import { motion, AnimatePresence } from 'motion/react';
 import {
   Receipt,
@@ -1051,9 +1051,7 @@ export default function CajaDashboard() {
 
     // Calcular fecha de inicio y vencimiento desde el día actual (Perú)
     const todayPeru = getLocalPeruDateString();
-    const baseDate = new Date(todayPeru + 'T12:00:00');
-    baseDate.setDate(baseDate.getDate() + durationDays);
-    const expDateISO = baseDate.toISOString().slice(0, 10);
+    const expDateISO = addDaysToLocalPeruDate(durationDays, todayPeru);
 
     const dueDate = new Date();
     dueDate.setDate(dueDate.getDate() + dueDateDays);
@@ -1281,9 +1279,9 @@ export default function CajaDashboard() {
       return;
     }
     const cleanPhone = phone.length === 9 ? `51${phone}` : phone;
-    const nowLima = new Date().toISOString().slice(0, 10);
+    const nowLima = getLocalPeruDateString();
     const exp = member.expiresAt || '';
-    const diffDays = Math.ceil((new Date(exp).getTime() - new Date(nowLima).getTime()) / (1000 * 60 * 60 * 24));
+    const diffDays = calculateDaysRemaining(exp, nowLima);
 
     let estadoMsg = `tu membresía de ${member.plan} vencerá el ${member.expiresAt} (en ${diffDays} días)`;
     if (diffDays < 0) {
@@ -1686,11 +1684,11 @@ export default function CajaDashboard() {
     let vigentes = 0;
     let conDeuda = 0;
 
-    const nowLima = new Date().toISOString().slice(0, 10);
+    const nowLima = getLocalPeruDateString();
 
     members.forEach((m) => {
       const exp = m.expiresAt || '';
-      const diffDays = Math.ceil((new Date(exp).getTime() - new Date(nowLima).getTime()) / (1000 * 60 * 60 * 24));
+      const diffDays = calculateDaysRemaining(exp, nowLima);
 
       if (diffDays < 0) vencidos++;
       else if (diffDays <= 7) porVencer++;
@@ -1714,7 +1712,7 @@ export default function CajaDashboard() {
     const normalize = (str: string) =>
       str.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
     const query = normalize(rawQuery);
-    const nowLima = new Date().toISOString().slice(0, 10);
+    const nowLima = getLocalPeruDateString();
 
     return members.filter((m) => {
       const matchesSearch =
@@ -1732,7 +1730,7 @@ export default function CajaDashboard() {
       }
 
       const exp = m.expiresAt || '';
-      const diffDays = Math.ceil((new Date(exp).getTime() - new Date(nowLima).getTime()) / (1000 * 60 * 60 * 24));
+      const diffDays = calculateDaysRemaining(exp, nowLima);
 
       if (crmFilter === 'por_vencer') return diffDays >= 0 && diffDays <= 7;
       if (crmFilter === 'vencidos') return diffDays < 0;
@@ -3431,9 +3429,9 @@ export default function CajaDashboard() {
                       </tr>
                     ) : (
                       paginatedCrmMembers.map((m) => {
-                        const nowLima = new Date().toISOString().slice(0, 10);
+                        const nowLima = getLocalPeruDateString();
                         const exp = m.expiresAt || '';
-                        const diffDays = Math.ceil((new Date(exp).getTime() - new Date(nowLima).getTime()) / (1000 * 60 * 60 * 24));
+                        const diffDays = calculateDaysRemaining(exp, nowLima);
                         const hasDebt = m.balanceDue > 0;
 
                         return (

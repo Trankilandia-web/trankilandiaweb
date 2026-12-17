@@ -1,6 +1,11 @@
 import { supabase, isSupabaseConfigured } from './supabase';
 import { extraerDniPeru } from './dniParser';
-import { getLocalPeruDateString } from './dateUtils';
+import {
+  getLocalPeruDateString,
+  calculateDaysRemaining,
+  peruDayStartUTC,
+  peruDayEndUTC,
+} from './dateUtils';
 import { getActiveStaffSession } from './staffStore';
 import {
   actualizarPasswordSocio,
@@ -961,7 +966,7 @@ export async function getGymMembers(): Promise<GymMember[]> {
       }
 
       if (!error && data && data.length > 0) {
-        const todayISO = new Date().toISOString().split('T')[0];
+        const todayISO = getLocalPeruDateString();
         const mapped: GymMember[] = data.map((d: any) => {
           const fechaFin = d.fecha_fin || null;
           const isExpired = fechaFin ? fechaFin < todayISO : false;
@@ -969,7 +974,7 @@ export async function getGymMembers(): Promise<GymMember[]> {
             ? 'inactive'
             : fechaFin
             ? ((() => {
-                const daysLeft = Math.ceil((new Date(fechaFin).getTime() - new Date(todayISO).getTime()) / (1000 * 60 * 60 * 24));
+                const daysLeft = calculateDaysRemaining(fechaFin, todayISO);
                 return daysLeft <= 5 ? 'expiring' : 'active';
               })())
             : 'active';
@@ -988,7 +993,7 @@ export async function getGymMembers(): Promise<GymMember[]> {
             paymentMethod: d.metodo_pago || 'efectivo',
             receiptNumber: d.numero_boleta || 'B001-000000',
             membershipStatus,
-            expiresAt: fechaFin || new Date().toISOString().split('T')[0],
+            expiresAt: fechaFin || todayISO,
             coachName: d.coach_asignado || 'Coach Marcos Rivas',
             registeredAt: d.created_at ? new Date(d.created_at).toLocaleDateString('es-PE') : new Date().toLocaleDateString('es-PE'),
             observations: d.observaciones || undefined,
@@ -1158,7 +1163,7 @@ export async function obtenerSocioActivo(params: {
         }
 
         const isExpired = socio.fecha_fin
-          ? socio.fecha_fin < new Date().toISOString().split('T')[0]
+          ? socio.fecha_fin < getLocalPeruDateString()
           : false;
 
         const mapped: GymMember = {
@@ -1254,7 +1259,7 @@ export async function vincularDniCliente(
 
       if (!rpcErr && rpcRes && rpcRes.success && rpcRes.socio) {
         const s = rpcRes.socio;
-        const isExpired = s.fecha_fin ? s.fecha_fin < new Date().toISOString().split('T')[0] : false;
+        const isExpired = s.fecha_fin ? s.fecha_fin < getLocalPeruDateString() : false;
         const mapped: GymMember = {
           id: s.id,
           name: s.nombre,
@@ -1309,7 +1314,7 @@ export async function vincularDniCliente(
       if (socio && !error) {
         // Socio existente en el padrón: Vincular con su cuenta de Google/correo
         const isExpired = socio.fecha_fin
-          ? socio.fecha_fin < new Date().toISOString().split('T')[0]
+          ? socio.fecha_fin < getLocalPeruDateString()
           : false;
 
         await supabase
@@ -1372,7 +1377,7 @@ export async function vincularDniCliente(
       // Si no existe directamente en el select de Supabase (ej: bloqueo RLS o sincronización pendiente),
       // comprobar si existe en el padrón local (inscrito en recepción con plan y nombre oficial)
       const localMatch = getStoredMembers().find((m) => m.dni === cleanDni);
-      const todayISO = new Date().toISOString().split('T')[0];
+      const todayISO = getLocalPeruDateString();
 
       if (localMatch && localMatch.plan && localMatch.plan !== 'Sin Membresía Activa') {
         const realName = localMatch.name || cleanName;
@@ -1510,7 +1515,7 @@ export async function vincularDniCliente(
   }
 
   // Si no está registrado en el padrón local, devolver estado temporal sin persistir socio fantasma
-  const todayISO = new Date().toISOString().split('T')[0];
+  const todayISO = getLocalPeruDateString();
   const virtualMember: GymMember = {
     id: 'TEMP-' + cleanDni,
     name: cleanName,
@@ -2306,13 +2311,15 @@ export async function payMemberBalance(
 }
 
 /**
- * Normaliza cualquier formato de fecha a 'YYYY-MM-DD' estricto para PostgreSQL
+ * Normaliza cualquier formato de fecha a 'YYYY-MM-DD' estricto para PostgreSQL.
+ * Si no puede leer la fecha, retorna '' (vacío) en vez de inventar la fecha de hoy.
  */
 export function normalizeDateToISO(dateVal?: string | null): string {
   if (!dateVal) {
-    return new Date().toISOString().split('T')[0];
+    return '';
   }
   const trimmed = dateVal.trim();
+  if (!trimmed) return '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
     return trimmed;
   }
@@ -2335,9 +2342,9 @@ export function normalizeDateToISO(dateVal?: string | null): string {
   }
   const parsed = new Date(normalizedForDate);
   if (!isNaN(parsed.getTime())) {
-    return parsed.toISOString().split('T')[0];
+    return getLocalPeruDateString(parsed);
   }
-  return new Date().toISOString().split('T')[0];
+  return '';
 }
 
 /**
@@ -2370,9 +2377,10 @@ export async function fetchSociosParaAdmin(): Promise<GymMember[]> {
           console.warn('[fetchSociosParaAdmin] Excepción consultando perfiles:', profEx?.message || profEx);
         }
 
+        const todayPeru = getLocalPeruDateString();
         const mapped: GymMember[] = socios.map((s: any) => {
           const prof = (s.dni && profMap[s.dni]) || (s.user_id && profMap[s.user_id]) || null;
-          const isExpired = s.fecha_fin ? s.fecha_fin < new Date().toISOString().split('T')[0] : false;
+          const isExpired = s.fecha_fin ? s.fecha_fin < todayPeru : false;
           return {
             id: s.id,
             name: s.nombre,
@@ -3078,10 +3086,10 @@ export async function obtenerAuditoriaVentasPOS(
         .order('created_at', { ascending: false });
 
       if (fechaInicio) {
-        query = query.gte('created_at', `${fechaInicio}T00:00:00.000Z`);
+        query = query.gte('created_at', peruDayStartUTC(fechaInicio));
       }
       if (fechaFin) {
-        query = query.lte('created_at', `${fechaFin}T23:59:59.999Z`);
+        query = query.lte('created_at', peruDayEndUTC(fechaFin));
       }
 
       const { data, error } = await query;
@@ -3134,8 +3142,8 @@ export async function obtenerAuditoriaVentasPOS(
             const fechaStr = dateObj.toLocaleDateString('es-PE', { timeZone: 'America/Lima' });
             const horaStr = dateObj.toLocaleTimeString('es-PE', { hour: '2-digit', minute: '2-digit', timeZone: 'America/Lima' });
 
-            // Filtrar rango de fecha si aplica
-            const isoDate = dateObj.toISOString().split('T')[0];
+            // Filtrar rango de fecha si aplica (en hora de Perú)
+            const isoDate = getLocalPeruDateString(dateObj);
             if (fechaInicio && isoDate < fechaInicio) return;
             if (fechaFin && isoDate > fechaFin) return;
 
@@ -3180,7 +3188,7 @@ export async function obtenerAuditoriaVentasPOS(
     localHistory.forEach((hv) => {
       if (!todasLasVentas.some((v) => v.numeroTicket === hv.numeroTicket)) {
         const dateObj = hv.fechaHoraISO ? new Date(hv.fechaHoraISO) : new Date();
-        const isoDate = dateObj.toISOString().split('T')[0];
+        const isoDate = getLocalPeruDateString(dateObj);
         if (fechaInicio && isoDate < fechaInicio) return;
         if (fechaFin && isoDate > fechaFin) return;
 
@@ -3287,8 +3295,8 @@ export async function obtenerReporteCajaMovimientos(
   const dateStart = rawStart.includes('T') ? rawStart.split('T')[0] : rawStart;
   const dateEnd = rawEnd.includes('T') ? rawEnd.split('T')[0] : rawEnd;
 
-  const startISO = rawStart.includes('T') ? rawStart : `${dateStart}T00:00:00.000Z`;
-  const endISO = rawEnd.includes('T') ? rawEnd : `${dateEnd}T23:59:59.999Z`;
+  const startISO = rawStart.includes('T') ? rawStart : peruDayStartUTC(dateStart);
+  const endISO = rawEnd.includes('T') ? rawEnd : peruDayEndUTC(dateEnd);
 
   const movimientos: MovimientoCaja[] = [];
 

@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { X, CheckCircle2, Calendar, Clock, Sparkles, ShieldCheck, Ticket } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import trankilandiaLogo from '../assets/trankilandia-logo.png';
+import { getLocalPeruDateString, addDaysToLocalPeruDate } from '../lib/dateUtils';
 
 export interface TourModalProps {
   isOpen: boolean;
@@ -25,13 +26,11 @@ const GOALS = [
 ];
 
 const getTomorrowDate = () => {
-  const d = new Date();
-  d.setDate(d.getDate() + 1);
-  return d.toISOString().split('T')[0];
+  return addDaysToLocalPeruDate(1);
 };
 
 const getTodayDate = () => {
-  return new Date().toISOString().split('T')[0];
+  return getLocalPeruDateString();
 };
 
 const generatePassCode = () => {

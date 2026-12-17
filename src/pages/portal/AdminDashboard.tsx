@@ -96,7 +96,7 @@ import {
   ReporteCajaDiario,
   MovimientoCaja,
 } from '../../lib/supabaseDb';
-import { getLocalPeruDateString } from '../../lib/dateUtils';
+import { getLocalPeruDateString, addDaysToLocalPeruDate } from '../../lib/dateUtils';
 import MemberProfileModal from '../../components/portal/MemberProfileModal';
 
 interface MemberRecord {
@@ -411,8 +411,7 @@ export default function AdminDashboard() {
   const rawStored = useMemo(() => getStoredMembers(), []);
   const membersEnRango = useMemo(() => {
     if (dateRange === 'anual') return members;
-    const now = new Date();
-    const today = now.toISOString().slice(0, 10);
+    const today = getLocalPeruDateString();
     const curYearMonth = today.slice(0, 7);
 
     if (dateRange === 'hoy') {
@@ -422,9 +421,7 @@ export default function AdminDashboard() {
       });
     }
     if (dateRange === '7dias') {
-      const d = new Date();
-      d.setDate(d.getDate() - 7);
-      const sevDaysAgo = d.toISOString().slice(0, 10);
+      const sevDaysAgo = addDaysToLocalPeruDate(-7, today);
       return members.filter(m => {
         const raw = rawStored.find(r => r.id === m.id);
         const reg = raw?.registeredAt || '';
@@ -714,10 +711,8 @@ export default function AdminDashboard() {
 
   // 7. INSCRIBIR NUEVO SOCIO DESDE ADMINISTRACIÓN
   const handleOpenNewMember = () => {
-    const today = new Date().toISOString().split('T')[0];
-    const expiryDate = new Date();
-    expiryDate.setDate(expiryDate.getDate() + 30);
-    const expiry = expiryDate.toISOString().split('T')[0];
+    const today = getLocalPeruDateString();
+    const expiry = addDaysToLocalPeruDate(30, today);
 
     const newMember: GymMember = {
       id: generateNextMemberId(members as any),
@@ -928,7 +923,7 @@ export default function AdminDashboard() {
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `trankilandia_cierre_padron_${new Date().toISOString().slice(0, 10)}.csv`;
+    link.download = `trankilandia_cierre_padron_${getLocalPeruDateString()}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -2463,9 +2458,9 @@ export default function AdminDashboard() {
                 <tbody className="divide-y divide-white/5 font-sans">
                   {paginatedMembers.map((m) => {
                     const isSinPlan = !m.plan || m.plan === 'Sin Membresía Activa' || (m.planPrice || 0) === 0;
-                    const todayISO = new Date().toISOString().split('T')[0];
+                    const todayISO = getLocalPeruDateString();
                     const expISO = normalizeDateToISO(m.expiresAt);
-                    const isExpired = expISO < todayISO;
+                    const isExpired = Boolean(expISO) && expISO < todayISO;
                     const isInactive = m.membershipStatus === 'inactive' || isExpired;
                     const hasDebt = (m.balanceDue || 0) > 0;
 
@@ -2628,7 +2623,7 @@ export default function AdminDashboard() {
                                     membershipStatus: m.status,
                                     expiresAt: m.expiresIn,
                                     coachName: m.coachName,
-                                    registeredAt: new Date().toISOString().split('T')[0],
+                                    registeredAt: getLocalPeruDateString(),
                                     shift: m.shift,
                                     documentStatus: m.documentStatus,
                                     documentUrl: m.documentUrl,

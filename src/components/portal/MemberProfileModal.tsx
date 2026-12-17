@@ -19,7 +19,11 @@ import {
 import { GymMember, getStoredCatalogPlans, CatalogPlanOption } from '../../data/gymStore';
 import { OFFICIAL_COACHES } from '../../pages/portal/ClientePortal';
 import { normalizeDateToISO } from '../../lib/supabaseDb';
-import { getLocalPeruDateString } from '../../lib/dateUtils';
+import {
+  getLocalPeruDateString,
+  addDaysToLocalPeruDate,
+  addMonthsToPeruDate,
+} from '../../lib/dateUtils';
 
 interface MemberProfileModalProps {
   isOpen: boolean;
@@ -96,9 +100,7 @@ export default function MemberProfileModal({
       setFormData((prev) => {
         const newPrice = found.price;
         const todayStr = getLocalPeruDateString();
-        const expDate = new Date(todayStr + 'T12:00:00');
-        expDate.setMonth(expDate.getMonth() + (found.months || 1));
-        const newExpiresAt = expDate.toISOString().split('T')[0];
+        const newExpiresAt = addMonthsToPeruDate(todayStr, found.months ?? 1);
         return {
           ...prev,
           plan: found.name,
@@ -119,9 +121,7 @@ export default function MemberProfileModal({
     const defaultPlan = gymPlans[0] || { name: '1 Mes · Musculación Libre', price: 80, months: 1 };
     const targetPlan = gymPlans.find((p) => (p.months || 1) === months) || defaultPlan;
     const todayStr = getLocalPeruDateString();
-    const expDate = new Date(todayStr + 'T12:00:00');
-    expDate.setMonth(expDate.getMonth() + months);
-    const newExpiresAt = expDate.toISOString().split('T')[0];
+    const newExpiresAt = addMonthsToPeruDate(todayStr, months);
 
     setFormData((prev) => ({
       ...prev,
@@ -681,11 +681,9 @@ export default function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => {
-                        const baseDate = formData.expiresAt && normalizeDateToISO(formData.expiresAt) >= todayISO
-                          ? new Date(normalizeDateToISO(formData.expiresAt))
-                          : new Date();
-                        baseDate.setDate(baseDate.getDate() + 30);
-                        const nextISO = baseDate.toISOString().split('T')[0];
+                        const currentExp = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : '';
+                        const base = currentExp && currentExp >= todayISO ? currentExp : todayISO;
+                        const nextISO = addDaysToLocalPeruDate(30, base);
                         handleInputChange('expiresAt', nextISO);
                         handleInputChange('membershipStatus', 'active');
                         if (isSinPlan) {
@@ -703,11 +701,9 @@ export default function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => {
-                        const baseDate = formData.expiresAt && normalizeDateToISO(formData.expiresAt) >= todayISO
-                          ? new Date(normalizeDateToISO(formData.expiresAt))
-                          : new Date();
-                        baseDate.setDate(baseDate.getDate() + 90);
-                        const nextISO = baseDate.toISOString().split('T')[0];
+                        const currentExp = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : '';
+                        const base = currentExp && currentExp >= todayISO ? currentExp : todayISO;
+                        const nextISO = addDaysToLocalPeruDate(90, base);
                         handleInputChange('expiresAt', nextISO);
                         handleInputChange('membershipStatus', 'active');
                         if (isSinPlan) {
@@ -725,11 +721,9 @@ export default function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => {
-                        const baseDate = formData.expiresAt && normalizeDateToISO(formData.expiresAt) >= todayISO
-                          ? new Date(normalizeDateToISO(formData.expiresAt))
-                          : new Date();
-                        baseDate.setFullYear(baseDate.getFullYear() + 1);
-                        const nextISO = baseDate.toISOString().split('T')[0];
+                        const currentExp = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : '';
+                        const base = currentExp && currentExp >= todayISO ? currentExp : todayISO;
+                        const nextISO = addMonthsToPeruDate(base, 12);
                         handleInputChange('expiresAt', nextISO);
                         handleInputChange('membershipStatus', 'active');
                         if (isSinPlan) {
@@ -760,9 +754,7 @@ export default function MemberProfileModal({
                     if (newStatus === 'active') {
                       const currentExp = formData.expiresAt ? normalizeDateToISO(formData.expiresAt) : '';
                       if (!currentExp || currentExp < todayISO) {
-                        const exp = new Date();
-                        exp.setDate(exp.getDate() + 30);
-                        handleInputChange('expiresAt', exp.toISOString().split('T')[0]);
+                        handleInputChange('expiresAt', addDaysToLocalPeruDate(30, todayISO));
                       }
                       if (isSinPlan) {
                         const defaultPlan = gymPlans[0] || { name: '1 Mes · Musculación Libre', price: 80 };

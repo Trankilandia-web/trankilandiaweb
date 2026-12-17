@@ -57,3 +57,38 @@ export function addDaysToLocalPeruDate(days: number, baseDateStr?: string): stri
   const newDay = String(dateObj.getUTCDate()).padStart(2, '0');
   return `${newYear}-${newMonth}-${newDay}`;
 }
+
+/**
+ * Suma meses a una fecha base en Perú ('YYYY-MM-DD') sin desbordar fin de mes
+ * (ej: 2026-01-31 + 1 mes = 2026-02-28). Si months === 0, retorna la fecha base.
+ */
+export function addMonthsToPeruDate(baseISO: string, months: number): string {
+  const cleanBase = baseISO ? baseISO.slice(0, 10) : getLocalPeruDateString();
+  const [y, m, d] = cleanBase.split('-').map(Number);
+  if (!y || !m || !d) return getLocalPeruDateString();
+  if (months === 0) return cleanBase;
+
+  const totalMonths = y * 12 + (m - 1) + months;
+  const targetYear = Math.floor(totalMonths / 12);
+  const targetMonth = ((totalMonths % 12) + 12) % 12;
+  const daysInTargetMonth = new Date(Date.UTC(targetYear, targetMonth + 1, 0)).getUTCDate();
+  const targetDay = Math.min(d, daysInTargetMonth);
+
+  return `${targetYear}-${String(targetMonth + 1).padStart(2, '0')}-${String(targetDay).padStart(2, '0')}`;
+}
+
+/**
+ * Inicio del día en hora de Perú (UTC-5) para consultas sobre timestamps en Supabase.
+ */
+export function peruDayStartUTC(dateISO: string): string {
+  const clean = (dateISO || getLocalPeruDateString()).slice(0, 10);
+  return `${clean}T00:00:00-05:00`;
+}
+
+/**
+ * Fin del día en hora de Perú (UTC-5) para consultas sobre timestamps en Supabase.
+ */
+export function peruDayEndUTC(dateISO: string): string {
+  const clean = (dateISO || getLocalPeruDateString()).slice(0, 10);
+  return `${clean}T23:59:59.999-05:00`;
+}

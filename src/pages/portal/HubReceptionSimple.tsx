@@ -58,6 +58,7 @@ import {
   getLocalPeruDateString,
   calculateDaysRemaining,
   addDaysToLocalPeruDate,
+  addMonthsToPeruDate,
 } from '../../lib/dateUtils';
 import { usePosCashier } from '../../hooks/usePosCashier';
 import { useMemberAttendance, playAttendanceTone } from '../../hooks/useMemberAttendance';
@@ -547,45 +548,17 @@ export default function HubReceptionSimple() {
   }, [tipoInicio, fechaInicioManual]);
 
   const fechaFinCalculada = useMemo(() => {
-    try {
-      if (mesesDuracionPlan === 0) {
-        // Pase Diario: Vence el mismo día
-        return fechaInicioSeleccionada;
-      }
-      const base = new Date(fechaInicioSeleccionada + 'T12:00:00');
-      base.setMonth(base.getMonth() + mesesDuracionPlan);
-      return base.toISOString().split('T')[0];
-    } catch {
-      return addDaysToLocalPeruDate(mesesDuracionPlan * 30);
-    }
+    return addMonthsToPeruDate(fechaInicioSeleccionada, mesesDuracionPlan);
   }, [fechaInicioSeleccionada, mesesDuracionPlan]);
 
   // Previsualización de vencimiento dinámico para la promo personalizada
   const previewCustomFechaFin = useMemo(() => {
-    try {
-      if (customPromoMeses === 0) {
-        return fechaInicioSeleccionada;
-      }
-      const base = new Date(fechaInicioSeleccionada + 'T12:00:00');
-      base.setMonth(base.getMonth() + customPromoMeses);
-      return base.toISOString().split('T')[0];
-    } catch {
-      return addDaysToLocalPeruDate(customPromoMeses * 30);
-    }
+    return addMonthsToPeruDate(fechaInicioSeleccionada, customPromoMeses);
   }, [fechaInicioSeleccionada, customPromoMeses]);
 
   // Cálculo dinámico de fin de vigencia para el Modal de Renovación Rápida
   const renovFechaFin = useMemo(() => {
-    try {
-      if (Number(renovMeses) === 0) {
-        return renovFechaInicio;
-      }
-      const base = new Date(renovFechaInicio + 'T12:00:00');
-      base.setMonth(base.getMonth() + Number(renovMeses));
-      return base.toISOString().split('T')[0];
-    } catch {
-      return addDaysToLocalPeruDate(Number(renovMeses) * 30, renovFechaInicio);
-    }
+    return addMonthsToPeruDate(renovFechaInicio, Number(renovMeses) || 0);
   }, [renovFechaInicio, renovMeses]);
 
   // 3. ENVÍO DE MENSAJE DE WHATSAPP CON 1 CLIC

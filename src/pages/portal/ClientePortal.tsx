@@ -55,6 +55,7 @@ import {
   subscribeToGymRealtime,
 } from '../../lib/supabaseDb';
 import { GYM_CONTACT } from '../../data/gymData';
+import { getLocalPeruDateString } from '../../lib/dateUtils';
 import {
   actualizarPasswordSocio,
   getStoredCustomPassword,
@@ -656,7 +657,7 @@ export default function ClientePortal() {
         if (matchesUser) {
           // Actualización inmediata del carnet y vigencia en el estado local
           const isExpired = updatedSocio.fecha_fin
-            ? updatedSocio.fecha_fin < new Date().toISOString().split('T')[0]
+            ? updatedSocio.fecha_fin < getLocalPeruDateString()
             : false;
 
           const directMapped: GymMember = {
